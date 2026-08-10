@@ -52,6 +52,11 @@ export const metadata: Metadata = {
     title: "TVinBio",
     statusBarStyle: "black-translucent",
   },
+  // Base Dashboard domain verification — ties tvin.bio to our registered app so
+  // Base App can attribute onchain transactions to our Builder Code.
+  other: {
+    "base:app_id": "6a79dafb85896ee84333181c",
+  },
 };
 
 export const viewport: Viewport = {
