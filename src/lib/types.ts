@@ -156,3 +156,25 @@ export type PaymentPhase = "idle" | "preparing" | "confirming" | "success" | "er
 export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: string };
+
+// ── Commerce contract ──────────────────────────────────────────────
+
+export type FulfilmentKind = "physical" | "digital" | "membership" | "live";
+
+export type PhysicalFulfilmentStatus =
+  | "pending"
+  | "processing"
+  | "shipped"
+  | "delivered"
+  | "cancelled"
+  | "returned";
+
+export type CommerceOutcome =
+  | { kind: "paid" }
+  | { kind: "paid_duplicate" }
+  | { kind: "payment_failed"; reason: "rejected" };
+
+export interface MembershipEntitlement {
+  durationDays: 30;
+  renewable: "manual";
+}
