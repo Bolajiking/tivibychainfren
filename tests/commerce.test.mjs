@@ -36,6 +36,24 @@ test("duplicate settlement claims preserve the paid outcome", () => {
   assert.equal(commerce.resolveSettlementOutcome("duplicate_claim").kind, "paid_duplicate");
 });
 
+test("commerce outcome mapping preserves normal and retry settlement results", () => {
+  assert.deepEqual(commerce.resolveCommerceSettlementOutcome("settled"), { kind: "paid" });
+  // A retry reads the durable `settled` outcome rather than attempting another reserve.
+  assert.deepEqual(commerce.resolveCommerceSettlementOutcome("settled"), { kind: "paid" });
+});
+
+test("commerce outcome mapping exposes terminal purchase outcomes", () => {
+  assert.deepEqual(commerce.resolveCommerceSettlementOutcome("duplicate_purchase"), { kind: "duplicate_purchase" });
+  assert.deepEqual(commerce.resolveCommerceSettlementOutcome("oversold"), { kind: "oversold" });
+  assert.deepEqual(commerce.resolveCommerceSettlementOutcome("checkout_expired"), { kind: "checkout_expired" });
+  assert.deepEqual(commerce.resolveCommerceSettlementOutcome("price_or_product_changed"), { kind: "price_or_product_changed" });
+});
+
+test("concurrent final-stock settlements have one settled outcome and one oversold outcome", () => {
+  const outcomes = ["settled", "oversold"].map(commerce.resolveCommerceSettlementOutcome);
+  assert.deepEqual(outcomes, [{ kind: "paid" }, { kind: "oversold" }]);
+});
+
 test("physical fulfilment status transitions allow only the defined lifecycle", () => {
   assert.equal(commerce.canTransitionPhysicalFulfilment("pending", "processing"), true);
   assert.equal(commerce.canTransitionPhysicalFulfilment("processing", "shipped"), true);

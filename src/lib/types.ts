@@ -172,7 +172,11 @@ export type PhysicalFulfilmentStatus =
 export type CommerceOutcome =
   | { kind: "paid" }
   | { kind: "paid_duplicate" }
-  | { kind: "payment_failed"; reason: "rejected" };
+  | { kind: "payment_failed"; reason: "rejected" }
+  | { kind: "duplicate_purchase" }
+  | { kind: "oversold" }
+  | { kind: "checkout_expired" }
+  | { kind: "price_or_product_changed" };
 
 export interface MembershipEntitlement {
   durationDays: 30;

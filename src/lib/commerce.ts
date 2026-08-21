@@ -15,6 +15,14 @@ export type FulfilmentInventory = {
 
 export type SettlementClaim = "confirmed" | "duplicate_claim" | "rejected";
 
+/** Durable values returned by settle_commerce_payment. */
+export type CommerceSettlementOutcome =
+  | "settled"
+  | "duplicate_purchase"
+  | "oversold"
+  | "checkout_expired"
+  | "price_or_product_changed";
+
 export const PHYSICAL_FULFILMENT_TRANSITIONS: Readonly<
   Record<PhysicalFulfilmentStatus, readonly PhysicalFulfilmentStatus[]>
 > = {
@@ -55,5 +63,25 @@ export function resolveSettlementOutcome(claim: SettlementClaim): CommerceOutcom
       return { kind: "paid_duplicate" };
     case "rejected":
       return { kind: "payment_failed", reason: "rejected" };
+  }
+}
+
+/**
+ * Translate the database's durable commerce outcome into the client contract.
+ * In particular, a transaction retry receives the stored `settled` value and
+ * therefore cannot be mistaken for a new inventory reservation.
+ */
+export function resolveCommerceSettlementOutcome(outcome: CommerceSettlementOutcome): CommerceOutcome {
+  switch (outcome) {
+    case "settled":
+      return { kind: "paid" };
+    case "duplicate_purchase":
+      return { kind: "duplicate_purchase" };
+    case "oversold":
+      return { kind: "oversold" };
+    case "checkout_expired":
+      return { kind: "checkout_expired" };
+    case "price_or_product_changed":
+      return { kind: "price_or_product_changed" };
   }
 }

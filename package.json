@@ -11,6 +11,7 @@
     "verify:webhook": "node scripts/livepeer-webhook-e2e-test.mjs",
     "lint": "next lint",
     "test": "node --test tests/*.test.mjs",
+    "test:commerce-db": "node --test tests/commerce-db-integration.test.mjs && node scripts/commerce-db-integration.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
