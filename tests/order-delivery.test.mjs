@@ -89,6 +89,28 @@ test("rejects malformed envelopes and missing or invalid keys without exposing d
   );
 });
 
+test("rejects invalid delivery payload shapes with a stable error", () => {
+  for (const invalidPayload of [null, undefined, "address", 42, [deliveryAddress], new Date()]) {
+    assert.throws(
+      () => delivery.encryptOrderDelivery(invalidPayload, currentKeyring),
+      { message: "order_delivery_invalid_payload" },
+    );
+  }
+});
+
+test("normalizes delivery serialization failures to a stable error", () => {
+  const cyclic = { ...deliveryAddress };
+  cyclic.self = cyclic;
+  const throwingToJson = { ...deliveryAddress, toJSON: () => { throw new Error("customer-controlled message"); } };
+
+  for (const invalidPayload of [{ ...deliveryAddress, postalCode: 1n }, cyclic, throwingToJson]) {
+    assert.throws(
+      () => delivery.encryptOrderDelivery(invalidPayload, currentKeyring),
+      { message: "order_delivery_invalid_payload" },
+    );
+  }
+});
+
 test("parses the explicit server delivery-key environment without reading process.env", () => {
   const keyring = delivery.parseOrderDeliveryKeyring({
     TVINBIO_ORDER_DATA_KEYS: JSON.stringify({ "2025-01": OLD_KEY, "2026-08": CURRENT_KEY }),

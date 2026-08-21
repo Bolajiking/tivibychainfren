@@ -40,9 +40,8 @@ export function parseOrderDeliveryKeyring(environment: Environment): OrderDelive
 }
 
 export function encryptOrderDelivery(data: DeliveryData, keyring: OrderDeliveryKeyring): EncryptedOrderDelivery {
+  const serialized = serializeDeliveryData(data);
   const key = requiredCurrentKey(keyring);
-  const serialized = JSON.stringify(data);
-  if (typeof serialized !== "string") throw new Error("order_delivery_invalid_payload");
 
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -125,7 +124,20 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 }
 
 function isDeliveryData(value: unknown): value is DeliveryData {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function serializeDeliveryData(value: unknown): string {
+  try {
+    if (!isDeliveryData(value)) throw new Error();
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== "string") throw new Error();
+    return serialized;
+  } catch {
+    throw new Error("order_delivery_invalid_payload");
+  }
 }
 
 function isVersion(value: unknown): value is string {
