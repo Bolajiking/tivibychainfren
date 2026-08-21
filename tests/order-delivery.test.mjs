@@ -42,6 +42,13 @@ test("tampered delivery data fails closed", () => {
   assert.equal(delivery.decryptOrderDelivery(tampered, currentKeyring), null);
 });
 
+test("an envelope with an extra plaintext field fails closed", () => {
+  const encrypted = delivery.encryptOrderDelivery(deliveryAddress, currentKeyring);
+  const polluted = { ...encrypted, name: deliveryAddress.name };
+
+  assert.equal(delivery.decryptOrderDelivery(polluted, currentKeyring), null);
+});
+
 test("decrypts with a retained old key and re-encrypts under the current key", () => {
   const oldKeyring = { currentKeyVersion: "2025-01", keys: { "2025-01": OLD_KEY } };
   const encryptedWithOldKey = delivery.encryptOrderDelivery(deliveryAddress, oldKeyring);

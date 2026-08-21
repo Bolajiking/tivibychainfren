@@ -109,8 +109,12 @@ function getKey(keyring: OrderDeliveryKeyring, keyVersion: string): Buffer | nul
 }
 
 function isEnvelope(value: unknown): value is EncryptedOrderDelivery {
-  return isStringRecord(value)
-    && typeof value.ciphertext === "string"
+  if (!isStringRecord(value)) return false;
+  const expectedKeys = ["ciphertext", "iv", "authTag", "keyVersion"];
+  const ownKeys = Reflect.ownKeys(value);
+  if (ownKeys.length !== expectedKeys.length || !expectedKeys.every((key) => ownKeys.includes(key))) return false;
+
+  return typeof value.ciphertext === "string"
     && typeof value.iv === "string"
     && typeof value.authTag === "string"
     && isVersion(value.keyVersion);
