@@ -82,6 +82,9 @@ export function Sheet({
           <Dialog.Title asChild>
             <VisuallyHidden>{title}</VisuallyHidden>
           </Dialog.Title>
+          <Dialog.Description asChild>
+            <VisuallyHidden>{title} dialog</VisuallyHidden>
+          </Dialog.Description>
           {variant === "bottom" && (
             <div className="mx-auto mb-3.5 h-1 w-9 rounded-full bg-white/25" />
           )}
