@@ -16,3 +16,9 @@ test("purchase receipts identify the outcome without exposing delivery details",
   assert.equal(ui.purchaseReceiptDetail("physical"), "Delivery details were sent securely to the creator.");
   assert.equal(ui.purchaseReceiptDetail("digital"), "Your purchase is confirmed.");
 });
+
+test("legacy merch resolves to physical everywhere checkout copy is chosen", () => {
+  assert.equal(ui.resolvedFulfillmentKind({ productType: "merch" }), "physical");
+  assert.equal(ui.purchaseReceiptTitle(ui.resolvedFulfillmentKind({ productType: "merch" })), "Order placed");
+  assert.equal(ui.resolvedFulfillmentKind({ fulfillmentKind: "digital", productType: "merch" }), "digital");
+});

@@ -17,7 +17,7 @@ import { canFeatureProduct } from "@/lib/product-availability";
 import { approxLocal } from "@/lib/fx";
 import { getAccessToken } from "@/lib/auth/privy-bridge";
 import { MOCK_MODE } from "@/lib/config";
-import { needsDeliveryCheckout, purchaseReceiptDetail, purchaseReceiptTitle } from "@/lib/commerce-ui";
+import { purchaseReceiptDetail, purchaseReceiptTitle, resolvedFulfillmentKind } from "@/lib/commerce-ui";
 import type { Product } from "@/lib/types";
 
 /**
@@ -48,6 +48,7 @@ export function PurchaseSheet({
   // session store, receipt, toast, or URL.
   const [delivery, setDelivery] = useState({ name: "", address: "", city: "", country: "" });
   const [creatingCheckout, setCreatingCheckout] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   const insufficient = error === "insufficient_balance";
   const soldOut = product ? !canFeatureProduct(product) : true;
@@ -56,17 +57,30 @@ export function PurchaseSheet({
   const seller = creatorName ?? "the creator";
 
   if (!product) return null;
+  const fulfillmentKind = resolvedFulfillmentKind(product);
 
   async function buy() {
     if (!requireAuth({ role: "viewer", reason: "buy", subject: creatorName })) return;
     if (unavailable) return;
+    // Auth may have just completed; read the store rather than the render's
+    // stale hook value (especially important in mock/no-Privy mode).
+    const activeUser = useSession.getState().user;
+    if (!activeUser) {
+      setCheckoutError("Your sign-in is still finishing. Please try again.");
+      return;
+    }
+    setCheckoutError(null);
     let checkoutSessionId: string | undefined;
-    if (needsDeliveryCheckout(product!)) {
-      if (!delivery.name.trim() || !delivery.address.trim() || !delivery.city.trim() || !delivery.country.trim()) return;
+    if (fulfillmentKind === "physical") {
+      if (!delivery.name.trim() || !delivery.address.trim() || !delivery.city.trim() || !delivery.country.trim()) {
+        setCheckoutError("Add your delivery details before paying for this physical item.");
+        return;
+      }
       setCreatingCheckout(true);
       try {
-        checkoutSessionId = await createCheckout(product!.id, user!.walletAddress, delivery);
-      } catch {
+        checkoutSessionId = await createCheckout(product!.id, activeUser.walletAddress, delivery);
+      } catch (cause) {
+        setCheckoutError(cause instanceof Error ? checkoutErrorMessage(cause.message) : "We couldn't save your delivery details. Try again.");
         return;
       } finally {
         setCreatingCheckout(false);
@@ -105,7 +119,7 @@ export function PurchaseSheet({
               <span className="grid size-[26px] place-items-center rounded-full border border-earn/40 bg-earn/[0.15]">
                 <Check className="size-3.5 text-earn" />
               </span>
-              <span className="text-[15px] font-semibold text-ink-soft">{purchaseReceiptTitle(product.fulfillmentKind)}</span>
+              <span className="text-[15px] font-semibold text-ink-soft">{purchaseReceiptTitle(fulfillmentKind)}</span>
             </div>
             <PaymentReceipt
               lines={[
@@ -116,7 +130,7 @@ export function PurchaseSheet({
                 { label: "ref", value: receipt.ref },
               ]}
             />
-            <p className="text-[12px] leading-relaxed text-muted">{purchaseReceiptDetail(product.fulfillmentKind)}</p>
+            <p className="text-[12px] leading-relaxed text-muted">{purchaseReceiptDetail(fulfillmentKind)}</p>
             {onFollow && (
               <div className="flex items-center gap-3 rounded-[14px] border border-white/[0.08] bg-canvas p-3.5">
                 <div className="flex-1 text-[13px] text-ink-dim">Never miss a drop</div>
@@ -151,7 +165,7 @@ export function PurchaseSheet({
               </div>
             </div>
 
-            {needsDeliveryCheckout(product) && (
+            {!unavailable && fulfillmentKind === "physical" && (
               <div className="mt-4 rounded-[14px] border border-white/[0.08] bg-canvas p-3">
                 <div className="text-[12px] font-semibold text-ink-dim">Delivery details</div>
                 <p className="mt-1 text-[10.5px] leading-relaxed text-faint">Used only to arrange this order and sent securely after you continue.</p>
@@ -187,7 +201,7 @@ export function PurchaseSheet({
                     {creatingCheckout ? "Saving delivery…" : <>Buy now ·&nbsp;<span className="receipt">${product.price.toFixed(2)} USDC</span></>}
                   </Button>
                 )}
-                {error && !insufficient && <PaymentFailure className="mt-3" onRetry={buy} />}
+                {(error && !insufficient) || checkoutError ? <PaymentFailure className="mt-3" detail={checkoutError ?? error ?? undefined} onRetry={buy} /> : null}
               </>
             )}
           </>
@@ -205,6 +219,13 @@ export function PurchaseSheet({
       />
     </>
   );
+}
+
+function checkoutErrorMessage(code: string): string {
+  if (code === "unauthorized") return "Sign in again to save your delivery details.";
+  if (code === "bad_checkout" || code === "bad_delivery") return "Check your delivery details and try again.";
+  if (code === "bad_product") return "This item is no longer available.";
+  return "We couldn't save your delivery details. Try again.";
 }
 
 function referenceFrom(tx: string): string {
