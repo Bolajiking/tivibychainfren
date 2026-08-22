@@ -10,4 +10,5 @@ test("commerce DB harness runs migrations and transaction assertions rollback-on
   assert.match(source, /BEGIN;/);
   assert.match(source, /ROLLBACK;/);
   assert.match(source, /settle_commerce_payment/);
+  assert.match(source, /CREATE PUBLICATION supabase_realtime/);
 });
