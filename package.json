@@ -9,6 +9,8 @@
     "start": "next start",
     "field:live": "node scripts/livepeer-field.mjs",
     "verify:webhook": "node scripts/livepeer-webhook-e2e-test.mjs",
+    "audit:livepeer-policy": "node scripts/livepeer-protect-existing.mjs",
+    "migrate:livepeer-policy": "node scripts/livepeer-protect-existing.mjs --apply",
     "lint": "next lint",
     "test": "node --test tests/*.test.mjs",
     "test:commerce-db": "node --test tests/commerce-db-integration.test.mjs && node scripts/commerce-db-integration.mjs",
