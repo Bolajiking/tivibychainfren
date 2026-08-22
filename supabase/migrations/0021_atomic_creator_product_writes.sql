@@ -1,6 +1,40 @@
 -- Creator product writes and private-resource changes must commit together.
 -- Only the server service role may execute this function; callers first prove
 -- ownership of any stream/video reference in application code.
+-- Preserve an explicit fulfillment change when the API also writes the
+-- compatibility product_type. Legacy-only product_type edits still map exactly
+-- as before.
+create or replace function bump_product_offer_revision()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.product_type is distinct from old.product_type
+     and new.fulfillment_kind is not distinct from old.fulfillment_kind then
+    new.fulfillment_kind := case
+      when new.product_type in ('physical', 'merch') then 'physical'::fulfillment_kind
+      else 'digital'::fulfillment_kind
+    end;
+  end if;
+  if new.price is distinct from old.price then
+    if new.price < 0 or new.price <> trunc(new.price, 6) then
+      raise exception 'products.price must be non-negative with no more than 6 decimal places';
+    end if;
+    new.price_usdc_units := (new.price * 1000000)::bigint;
+  elsif new.price_usdc_units is distinct from old.price_usdc_units then
+    new.price := new.price_usdc_units::numeric / 1000000;
+  end if;
+  if new.price is distinct from old.price
+     or new.price_usdc_units is distinct from old.price_usdc_units
+     or new.creator_destination is distinct from old.creator_destination
+     or new.fulfillment_kind is distinct from old.fulfillment_kind
+     or new.allow_repeat_purchase is distinct from old.allow_repeat_purchase
+     or new.inventory is distinct from old.inventory
+     or new.status is distinct from old.status then
+    new.offer_revision := old.offer_revision + 1;
+  end if;
+  return new;
+end;
+$$;
+
 create or replace function write_creator_product_with_resource(
   p_mode text,
   p_creator_id text,
@@ -45,6 +79,18 @@ begin
     where p.id = p_product_id and p.creator_id = lower(p_creator_id)
     returning * into v_product;
     if not found then raise exception 'product_not_found' using errcode = 'P0002'; end if;
+  end if;
+
+  -- Recheck the persisted row while this function still owns the mutation.
+  -- Route-level validation is advisory; concurrent partial PATCHes must not
+  -- create an impossible physical offer.
+  if v_product.product_type in ('physical', 'merch') and v_product.fulfillment_kind <> 'physical' then
+    raise exception 'legacy product type requires physical fulfillment';
+  elsif v_product.product_type not in ('physical', 'merch') and v_product.fulfillment_kind = 'physical' then
+    raise exception 'physical fulfillment requires a physical legacy product type';
+  end if;
+  if v_product.fulfillment_kind = 'physical' and (v_product.inventory is null or v_product.inventory < 0) then
+    raise exception 'physical inventory must be finite';
   end if;
 
   if p_resource_action = 'set' then

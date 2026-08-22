@@ -100,3 +100,12 @@ test("creator product and protected-resource writes are one service-role transac
   assert.match(sql, /revoke all on function write_creator_product_with_resource[\s\S]*from public, anon, authenticated/i);
   assert.match(sql, /grant execute on function write_creator_product_with_resource[\s\S]*to service_role/i);
 });
+
+test("atomic creator writes enforce the effective physical inventory invariant in the transaction", async () => {
+  const sql = await readFile(atomicWritesMigration, "utf8");
+  assert.match(sql, /if v_product\.product_type in \('physical', 'merch'\)[\s\S]*v_product\.fulfillment_kind <> 'physical'/i);
+  assert.match(sql, /elsif v_product\.product_type not in \('physical', 'merch'\)[\s\S]*v_product\.fulfillment_kind = 'physical'/i);
+  assert.match(sql, /if v_product\.fulfillment_kind = 'physical' and \(v_product\.inventory is null or v_product\.inventory < 0\) then[\s\S]*raise exception 'physical inventory must be finite'/i);
+  assert.ok(sql.indexOf("returning * into v_product") < sql.indexOf("physical inventory must be finite"), "the effective row must be checked after each insert/update");
+  assert.match(sql, /if new\.product_type is distinct from old\.product_type[\s\S]*new\.fulfillment_kind is not distinct from old\.fulfillment_kind/i);
+});
