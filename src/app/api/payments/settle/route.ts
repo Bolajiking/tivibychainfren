@@ -6,6 +6,7 @@ import { normalizeAddress, isEvmAddress, matchesAny } from "@/lib/access";
 import { requirePrivyUser, PrivyAuthError } from "@/lib/auth/server";
 import { resolveOwner } from "@/lib/auth/owner";
 import { asRecord, isViewMode } from "@/lib/input-normalizers";
+import { matchesPendingCheckoutForCleanup } from "@/lib/commerce-routes";
 import type { MoneyMoment, NotificationType, ViewMode } from "@/lib/types";
 import { settleMockCommercePayment } from "@/lib/commerce-mock";
 import type { CommerceSettlementOutcome } from "@/lib/commerce";
@@ -293,10 +294,15 @@ async function deletePendingDeliveryForBuyer(
   checkoutSessionId?: string,
 ) {
   if (!checkoutSessionId) return;
-  const session = await db.from("commerce_checkout_sessions").select("id")
-    .eq("id", checkoutSessionId).eq("product_id", productId).eq("buyer_address", payer).maybeSingle();
-  if (!session.data?.id) return;
-  const deleted = await db.from("order_delivery_envelopes").delete().eq("checkout_session_id", session.data.id).is("order_id", null);
+  const session = await db.from("commerce_checkout_sessions").select("id,product_id,buyer_address,consumed_at")
+    .eq("id", checkoutSessionId).eq("product_id", productId).eq("buyer_address", payer).is("consumed_at", null).maybeSingle();
+  if (!session.data || !matchesPendingCheckoutForCleanup({
+    id: String(session.data.id), productId: String(session.data.product_id), buyerAddress: String(session.data.buyer_address), consumedAt: session.data.consumed_at,
+  }, { id: checkoutSessionId, productId, buyerAddress: payer })) return;
+  // The foreign-key cascade removes only the envelope tied to this exact
+  // unconsumed session; it cannot touch another buyer's delivery data.
+  const deleted = await db.from("commerce_checkout_sessions").delete().eq("id", session.data.id)
+    .eq("product_id", productId).eq("buyer_address", payer).is("consumed_at", null);
   if (deleted.error) console.error("[payments/settle] pending delivery cleanup failed:", deleted.error);
 }
 

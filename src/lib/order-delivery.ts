@@ -39,6 +39,11 @@ export function parseOrderDeliveryKeyring(environment: Environment): OrderDelive
   }
 }
 
+/** Server-only convenience wrapper. Never return key details to an API caller. */
+export function orderDeliveryKeyringFromServerEnvironment(): OrderDeliveryKeyring | null {
+  return parseOrderDeliveryKeyring(process.env);
+}
+
 export function encryptOrderDelivery(data: DeliveryData, keyring: OrderDeliveryKeyring): EncryptedOrderDelivery {
   const serialized = serializeDeliveryData(data);
   const key = requiredCurrentKey(keyring);
