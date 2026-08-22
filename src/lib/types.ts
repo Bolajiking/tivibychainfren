@@ -73,7 +73,10 @@ export interface Product {
   imageColor: string; // placeholder seed
   imageUrl?: string;
   productType: ProductType;
-  inventory: number;
+  /** Null means unlimited inventory. */
+  inventory: number | null;
+  fulfillmentKind?: FulfilmentKind;
+  allowRepeatPurchase?: boolean;
   subsOnly?: boolean;
   status: ProductStatus;
 }

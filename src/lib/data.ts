@@ -10,6 +10,8 @@ import {
   rowToChat, rowToVodComment,
   type FeaturedProductRow,
   type ProductRow,
+  PUBLIC_FEATURED_PRODUCT_COLUMNS,
+  PUBLIC_PRODUCT_COLUMNS,
 } from "@/lib/db/map";
 import { selectActiveStreamRow, selectCanonicalStreamRow } from "@/lib/stream-selection";
 import type {
@@ -149,7 +151,7 @@ export async function getVideoByPlaybackId(id: string): Promise<Video | null> {
 export async function getProductsByChannel(playbackId: string): Promise<Product[]> {
   const db = getSupabase();
   if (db) {
-    const { data } = await db.from("products").select("*")
+    const { data } = await db.from("products").select(PUBLIC_PRODUCT_COLUMNS)
       .eq("playback_id", playbackId).neq("status", "archived").order("created_at");
     return (data ?? []).map(rowToProduct);
   }
@@ -158,7 +160,7 @@ export async function getProductsByChannel(playbackId: string): Promise<Product[
 export async function getProductsByCreator(creatorId: string): Promise<Product[]> {
   const db = getSupabase();
   if (db) {
-    const { data } = await db.from("products").select("*")
+    const { data } = await db.from("products").select(PUBLIC_PRODUCT_COLUMNS)
       .eq("creator_id", creatorId.toLowerCase()).neq("status", "archived").order("created_at");
     return (data ?? []).map(rowToProduct);
   }
@@ -168,8 +170,9 @@ export async function getFeaturedProducts(playbackId: string): Promise<FeaturedP
   const db = getSupabase();
   if (db) {
     const { data } = await db.from("featured_products")
-      .select("*, product:products(*)").eq("playback_id", playbackId).order("sort_order");
-    return (data ?? [])
+      .select(PUBLIC_FEATURED_PRODUCT_COLUMNS).eq("playback_id", playbackId).order("sort_order");
+    const featuredRows = (data ?? []) as unknown as FeaturedProductJoinRow[];
+    return featuredRows
       .filter((r: FeaturedProductJoinRow): r is FeaturedProductJoinRow & { product: ProductRow } => Boolean(r.product))
       .map((r) => ({ ...rowToFeatured(r), product: rowToProduct(r.product) }));
   }
@@ -182,6 +185,20 @@ export async function getFeaturedProducts(playbackId: string): Promise<FeaturedP
       })
       .filter(Boolean) as FeaturedProductWithProduct[],
   );
+}
+
+/**
+ * Protected fulfilment lookup. This is intentionally for settlement code only:
+ * public product reads must use the explicit safe-column queries above.
+ */
+export async function getProductPrivateResourceForSettlement(productId: string) {
+  const db = getSupabase();
+  if (!db || !productId) return null;
+  const { data } = await db.from("product_private_resources")
+    .select("product_id,resource_kind,resource_reference,updated_at")
+    .eq("product_id", productId)
+    .maybeSingle();
+  return data ?? null;
 }
 
 // ── Chat ───────────────────────────────────────────────────────────

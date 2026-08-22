@@ -5,7 +5,7 @@
 import type {
   Creator, Stream, Video, Product, FeaturedProduct, ChatMessage,
   CreatorNotification, Order, ViewMode, ProductType, ProductStatus,
-  OrderStatus, ChatKind, NotificationType, VodComment,
+  OrderStatus, ChatKind, NotificationType, VodComment, FulfilmentKind,
 } from "@/lib/types";
 import { isThemeVariant } from "@/lib/creator-theme";
 
@@ -74,10 +74,16 @@ export interface ProductRow {
   image_color?: DbText;
   image_url?: DbText;
   product_type: ProductType;
+  fulfillment_kind?: FulfilmentKind | null;
   inventory?: DbNumber;
   subs_only?: boolean | null;
+  allow_repeat_purchase?: boolean | null;
   status: ProductStatus;
 }
+
+/** Safe columns for every public product read. Never add protected references here. */
+export const PUBLIC_PRODUCT_COLUMNS = "id,playback_id,creator_id,name,description,price,image_color,image_url,product_type,fulfillment_kind,inventory,subs_only,allow_repeat_purchase,status";
+export const PUBLIC_FEATURED_PRODUCT_COLUMNS = `playback_id,product_id,creator_id,sort_order,is_highlighted,product:products(${PUBLIC_PRODUCT_COLUMNS})`;
 
 export interface FeaturedProductRow {
   playback_id: string;
@@ -216,8 +222,10 @@ export function rowToProduct(r: ProductRow): Product {
     imageColor: r.image_color ?? "#2b2b2b",
     imageUrl: r.image_url ?? undefined,
     productType: r.product_type as ProductType,
-    inventory: num(r.inventory),
+    inventory: r.inventory == null ? null : num(r.inventory),
     subsOnly: r.subs_only ?? undefined,
+    fulfillmentKind: r.fulfillment_kind ?? undefined,
+    allowRepeatPurchase: r.allow_repeat_purchase ?? false,
     status: r.status as ProductStatus,
   };
 }

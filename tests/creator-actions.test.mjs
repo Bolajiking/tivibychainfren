@@ -27,12 +27,15 @@ test("parseCreatorProductInput normalizes a product draft", () => {
     playbackId: "live-adaplays",
     name: "Tour Hoodie",
     description: "Heavy cotton drop.",
-    price: 40.5,
+    price: 40.499,
+    priceUsdcUnits: 40499000,
     currency: "USDC",
     imageColor: "#26323f",
     productType: "merch",
+    fulfillmentKind: "physical",
     inventory: 50,
     subsOnly: true,
+    allowRepeatPurchase: false,
     status: "active",
   });
 });
@@ -65,12 +68,15 @@ test("creatorProductToRow creates the insert payload", () => {
     name: "Sticker Pack",
     description: null,
     price: 12,
+    price_usdc_units: 12000000,
     currency: "USDC",
     image_color: "#26323f",
     image_url: null,
     product_type: "merch",
+    fulfillment_kind: "physical",
     inventory: 200,
     subs_only: false,
+    allow_repeat_purchase: false,
     status: "active",
   });
 });

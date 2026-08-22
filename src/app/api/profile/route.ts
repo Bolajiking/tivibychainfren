@@ -11,6 +11,8 @@ import {
   rowToVideo,
   type FeaturedProductRow,
   type ProductRow,
+  PUBLIC_FEATURED_PRODUCT_COLUMNS,
+  PUBLIC_PRODUCT_COLUMNS,
 } from "@/lib/db/map";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { buildDefaultStreamRow, creatorProfileToRow, parseCreatorProfileInput, type CreatorProfileDraft } from "@/lib/profile";
@@ -142,9 +144,9 @@ async function loadCreatorPayload(
 
   const [videos, products, featuredProducts, notifications, orders, subscriptions] = await Promise.all([
     db.from("videos").select("*").eq("creator_id", creatorId).eq("disabled", false).order("published_at", { ascending: false }).limit(100),
-    db.from("products").select("*").eq("creator_id", creatorId).neq("status", "archived").order("created_at"),
+    db.from("products").select(PUBLIC_PRODUCT_COLUMNS).eq("creator_id", creatorId).neq("status", "archived").order("created_at"),
     streamPlaybackId
-      ? db.from("featured_products").select("*, product:products(*)").eq("playback_id", streamPlaybackId).order("sort_order")
+      ? db.from("featured_products").select(PUBLIC_FEATURED_PRODUCT_COLUMNS).eq("playback_id", streamPlaybackId).order("sort_order")
       : Promise.resolve({ data: [] as FeaturedProductJoinRow[] }),
     db.from("notifications").select("*").eq("creator_id", creatorId).order("created_at", { ascending: false }).limit(100),
     db.from("orders").select("*").eq("seller_address", creatorId).order("created_at", { ascending: false }).limit(100),
@@ -158,12 +160,13 @@ async function loadCreatorPayload(
       .filter(Boolean),
   );
 
+  const featuredRows = (featuredProducts.data ?? []) as unknown as FeaturedProductJoinRow[];
   return {
     creator: { ...creatorProfile, subscriberCount: Math.max(creatorProfile.subscriberCount, activeSubscribers.size) },
     stream: stream ? rowToStream(stream) : null,
     videos: (videos.data ?? []).map(rowToVideo),
     products: (products.data ?? []).map(rowToProduct),
-    featuredProducts: (featuredProducts.data ?? [])
+    featuredProducts: featuredRows
       .filter((r: FeaturedProductJoinRow): r is FeaturedProductJoinRow & { product: ProductRow } => Boolean(r.product))
       .map((r) => ({ ...rowToFeatured(r), product: rowToProduct(r.product) })),
     notifications: (notifications.data ?? []).map(rowToNotification),

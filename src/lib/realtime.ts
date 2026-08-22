@@ -8,6 +8,7 @@ import {
   type FeaturedProductRow,
   type ProductRow,
   type StreamRow,
+  PUBLIC_PRODUCT_COLUMNS,
 } from "@/lib/db/map";
 import { normalizeChatText } from "@/lib/realtime-state";
 import { getAccessToken } from "@/lib/auth/privy-bridge";
@@ -193,7 +194,7 @@ async function handleFeaturedPayload(
   if (!db) return;
 
   const featured = rowToFeatured(payload.new);
-  const { data } = await db.from("products").select("*").eq("id", featured.productId).maybeSingle();
+  const { data } = await db.from("products").select(PUBLIC_PRODUCT_COLUMNS).eq("id", featured.productId).maybeSingle();
   if (!data) return;
 
   onEvent({ type: "upsert", item: { ...featured, product: rowToProduct(data as ProductRow) } });

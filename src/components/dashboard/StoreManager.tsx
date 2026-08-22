@@ -38,7 +38,7 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
 
   function openEdit(p: Product) {
     setEditing(p);
-    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: String(p.inventory), productType: p.productType, subsOnly: !!p.subsOnly });
+    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: p.inventory === null ? "" : String(p.inventory), productType: p.productType, subsOnly: !!p.subsOnly });
     setImageUrl(p.imageUrl ?? null);
     setImagePreview(p.imageUrl ?? null);
     setOpen(true);
@@ -127,7 +127,7 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
               <div className="truncate text-[13px] font-semibold">{p.name}</div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-faint">
                 <span className="receipt text-white">${p.price}</span>
-                <span>· {p.inventory} in stock</span>
+                <span>· {p.inventory === null ? "Unlimited" : `${p.inventory} in stock`}</span>
                 {p.subsOnly && <span className="rounded bg-beam/[0.18] px-1.5 py-px text-[8px] font-bold text-beam-soft">SUBS</span>}
                 <StatusBadge status={p.status} />
               </div>

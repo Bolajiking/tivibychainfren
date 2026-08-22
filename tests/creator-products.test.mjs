@@ -12,7 +12,7 @@ test("parseCreatorProductEditInput patches only provided, valid fields", () => {
 
 test("parseCreatorProductEditInput maps camel→snake and clears image with empty url", () => {
   const r = p.parseCreatorProductEditInput({ imageUrl: "", productType: "digital", status: "sold_out" });
-  assert.deepEqual(r.value, { image_url: null, product_type: "digital", status: "sold_out" });
+  assert.deepEqual(r.value, { image_url: null, product_type: "digital", fulfillment_kind: "digital", status: "sold_out" });
 });
 
 test("parseCreatorProductEditInput rejects bad values and empty patches", () => {
@@ -25,4 +25,69 @@ test("parseCreatorProductEditInput rejects bad values and empty patches", () => 
 test("parseCreatorProductEditInput only accepts https image urls", () => {
   assert.equal(p.parseCreatorProductEditInput({ imageUrl: "https://cdn.x/p.png" }).value.image_url, "https://cdn.x/p.png");
   assert.equal(p.parseCreatorProductEditInput({ imageUrl: "http://insecure" }).value.image_url, null);
+});
+
+test("legacy product_type backfills the matching fulfillment kind", () => {
+  const result = p.parseCreatorProductInput(
+    { name: "Archive pass", price: "12.000001", product_type: "digital", inventory: null },
+    { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" },
+  );
+
+  assert.deepEqual(result.value, {
+    creatorId: "0xfa9d000000000000000000000000000000000001",
+    playbackId: "live-adaplays",
+    name: "Archive pass",
+    price: 12.000001,
+    priceUsdcUnits: 12000001,
+    currency: "USDC",
+    imageColor: "#26323f",
+    productType: "digital",
+    fulfillmentKind: "digital",
+    inventory: null,
+    subsOnly: false,
+    allowRepeatPurchase: false,
+    status: "active",
+  });
+});
+
+test("physical fulfillment requires finite inventory while digital inventory may be unlimited", () => {
+  const context = { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" };
+  assert.deepEqual(
+    p.parseCreatorProductInput({ name: "Hoodie", price: 10, fulfillmentKind: "physical", inventory: null }, context),
+    { ok: false, error: "physical_inventory_required" },
+  );
+  assert.equal(
+    p.parseCreatorProductInput({ name: "Download", price: 10, fulfillmentKind: "digital", inventory: null }, context).value.inventory,
+    null,
+  );
+});
+
+test("stream and video resources are expressed as ownership references, never protected references", () => {
+  const context = { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" };
+  const stream = p.parseCreatorProductInput({
+    name: "Live pass", price: 5, fulfillmentKind: "live", inventory: null,
+    resource: { kind: "stream", playbackId: "live-adaplays" },
+  }, context);
+  assert.deepEqual(stream.value.resource, { kind: "stream", playbackId: "live-adaplays" });
+  assert.deepEqual(
+    p.parseCreatorProductInput({ name: "Bad", price: 5, resourceReference: "secret://asset" }, context),
+    { ok: false, error: "protected_product_field" },
+  );
+});
+
+test("creator product parser defaults to no repeat purchases and rejects settlement overrides", () => {
+  const context = { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" };
+  assert.equal(p.parseCreatorProductInput({ name: "Pass", price: 5, inventory: 1 }, context).value.allowRepeatPurchase, false);
+  assert.deepEqual(
+    p.parseCreatorProductInput({ name: "Pass", price: 5, inventory: 1, creatorDestination: "0x0000000000000000000000000000000000000001" }, context),
+    { ok: false, error: "protected_product_field" },
+  );
+  assert.deepEqual(
+    p.parseCreatorProductInput({ name: "Pass", price: 5, inventory: 1, priceUsdcUnits: 1 }, context),
+    { ok: false, error: "protected_product_field" },
+  );
+  assert.deepEqual(
+    p.parseCreatorProductInput({ name: "Pass", price: "1.0000001", inventory: 1 }, context),
+    { ok: false, error: "bad_price" },
+  );
 });

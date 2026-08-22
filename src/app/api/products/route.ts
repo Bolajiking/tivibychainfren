@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { MOCK_MODE } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
-import { rowToProduct } from "@/lib/db/map";
+import { PUBLIC_PRODUCT_COLUMNS, rowToProduct } from "@/lib/db/map";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { creatorProductToRow, parseCreatorProductInput } from "@/lib/creator-products";
 import { asRecord } from "@/lib/input-normalizers";
@@ -54,9 +54,21 @@ export async function POST(req: Request) {
   });
   if (!parsed.ok) return bad(parsed.error);
 
+  const privateResource = parsed.value.resource
+    ? await resolveOwnedResource(db, owner.walletAddress, parsed.value.resource)
+    : null;
+  if (parsed.value.resource && !privateResource) {
+    return NextResponse.json({ ok: false, error: "resource_not_found" }, { status: 404 });
+  }
+
   const row = creatorProductToRow(parsed.value, `prod-${randomUUID()}`);
-  const { data, error } = await db.from("products").insert(row).select("*").single();
+  const { data, error } = await db.from("products").insert(row).select(PUBLIC_PRODUCT_COLUMNS).single();
   if (error) return NextResponse.json({ ok: false, error: "product_write_failed" }, { status: 500 });
+
+  if (privateResource) {
+    const { error: resourceError } = await db.from("product_private_resources").upsert({ product_id: data.id, ...privateResource });
+    if (resourceError) return NextResponse.json({ ok: false, error: "product_resource_write_failed" }, { status: 500 });
+  }
 
   return NextResponse.json({ ok: true, product: rowToProduct(data) });
 }
@@ -73,10 +85,24 @@ function mockProduct(row: ReturnType<typeof creatorProductToRow>) {
     imageColor: row.image_color,
     imageUrl: row.image_url ?? undefined,
     productType: row.product_type,
-    inventory: Number(row.inventory),
+    inventory: row.inventory == null ? null : Number(row.inventory),
     subsOnly: row.subs_only,
+    fulfillmentKind: row.fulfillment_kind,
+    allowRepeatPurchase: row.allow_repeat_purchase,
     status: row.status,
   };
+}
+
+async function resolveOwnedResource(
+  db: NonNullable<ReturnType<typeof supabaseAdmin>>,
+  creatorId: string,
+  resource: { kind: "stream" | "video"; playbackId: string },
+): Promise<{ resource_kind: "live" | "download"; resource_reference: string } | null> {
+  const table = resource.kind === "stream" ? "streams" : "videos";
+  const { data } = await db.from(table).select("playback_id").eq("playback_id", resource.playbackId).eq("creator_id", creatorId).maybeSingle();
+  if (!data?.playback_id) return null;
+  // Store only the server-confirmed, owner-scoped identifier in the protected table.
+  return { resource_kind: resource.kind === "stream" ? "live" : "download", resource_reference: data.playback_id };
 }
 
 function bad(error: string) {

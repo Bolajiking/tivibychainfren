@@ -784,7 +784,7 @@ function ProductPinRow({
       {product ? <Tile seed={product.imageColor} src={product.imageUrl} size={34} radius={10} /> : <span className="flex size-[34px] items-center justify-center rounded-[10px] border border-white/10 text-faint"><X className="size-4" /></span>}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[12px] font-semibold text-white">{product?.name ?? "No featured product"}</span>
-        <span className="mt-0.5 block text-[10.5px] text-faint">{product ? (unavailable ?? `$${product.price} · ${product.inventory} left`) : "Clear the live shopping card"}</span>
+        <span className="mt-0.5 block text-[10.5px] text-faint">{product ? (unavailable ?? `$${product.price} · ${product.inventory === null ? "Unlimited" : `${product.inventory} left`}`) : "Clear the live shopping card"}</span>
       </span>
       {busy && <Loader2 className="size-3.5 animate-spin text-beam-soft" />}
     </button>

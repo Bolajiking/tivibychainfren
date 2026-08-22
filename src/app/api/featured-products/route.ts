@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { MOCK_MODE } from "@/lib/config";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { supabaseAdmin } from "@/lib/db/client";
-import { rowToFeatured, rowToProduct } from "@/lib/db/map";
+import { PUBLIC_PRODUCT_COLUMNS, rowToFeatured, rowToProduct } from "@/lib/db/map";
 import { buildFeaturedProductRow } from "@/lib/creator-products";
 import { asRecord } from "@/lib/input-normalizers";
 import { canFeatureProduct } from "@/lib/product-availability";
@@ -45,7 +45,7 @@ export async function POST(req: Request) {
   if (productId) {
     product = await db
       .from("products")
-      .select("*")
+      .select(PUBLIC_PRODUCT_COLUMNS)
       .eq("id", productId)
       .eq("creator_id", owner.walletAddress)
       .maybeSingle();

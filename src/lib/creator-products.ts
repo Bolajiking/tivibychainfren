@@ -5,10 +5,11 @@ import {
   normalizeEvmAddress,
   normalizeHexColor,
   normalizeHttpsUrl,
-  normalizePositiveMoney,
   trimBounded,
 } from "@/lib/input-normalizers";
-import type { ProductStatus, ProductType, ValidationResult } from "@/lib/types";
+import type { FulfilmentKind, ProductStatus, ProductType, ValidationResult } from "@/lib/types";
+
+type ProductResourceIntent = { kind: "stream" | "video"; playbackId: string };
 
 interface CreatorProductDraft {
   creatorId: string;
@@ -16,13 +17,17 @@ interface CreatorProductDraft {
   name: string;
   description?: string;
   price: number;
+  priceUsdcUnits: number;
   currency: "USDC";
   imageColor: string;
   imageUrl?: string;
   productType: ProductType;
-  inventory: number;
+  fulfillmentKind: FulfilmentKind;
+  inventory: number | null;
   subsOnly: boolean;
+  allowRepeatPurchase: boolean;
   status: ProductStatus;
+  resource?: ProductResourceIntent;
 }
 
 type ProductParseResult = ValidationResult<CreatorProductDraft>;
@@ -32,16 +37,20 @@ type StatusParseResult = ValidationResult<{ status: ProductStatus }>;
 interface CreatorProductEditRow {
   name?: string;
   price?: number;
-  inventory?: number;
+  inventory?: number | null;
   description?: string | null;
   subs_only?: boolean;
   product_type?: ProductType;
+  fulfillment_kind?: FulfilmentKind;
+  allow_repeat_purchase?: boolean;
+  resource?: ProductResourceIntent | null;
   image_color?: string;
   image_url?: string | null;
   status?: ProductStatus;
 }
 
 const PRODUCT_TYPES: ProductType[] = ["physical", "digital", "merch", "ad"];
+const FULFILLMENT_KINDS: FulfilmentKind[] = ["physical", "digital", "membership", "live"];
 const PRODUCT_STATUSES: ProductStatus[] = ["active", "sold_out", "archived"];
 const PRODUCT_COLORS = ["#26323f", "#2b2b2b", "#211f29", "#1d2230", "#1f3a33", "#442f2c"];
 
@@ -50,6 +59,7 @@ export function parseCreatorProductInput(
   context: { creatorId: string; playbackId: string },
 ): ProductParseResult {
   const record = asRecord(input);
+  if (hasProtectedProductField(record)) return { ok: false, error: "protected_product_field" };
   const creatorId = normalizeEvmAddress(context.creatorId);
   const playbackId = trimBounded(context.playbackId, 80);
   if (!creatorId || !playbackId) return { ok: false, error: "bad_owner" };
@@ -57,11 +67,19 @@ export function parseCreatorProductInput(
   const name = trimBounded(record.name, 64);
   if (!name) return { ok: false, error: "missing_product_name" };
 
-  const price = normalizePositiveMoney(record.price);
-  if (!price || price > MAX_PAID_AMOUNT_USD) return { ok: false, error: "bad_price" };
+  const price = parseUsdcPrice(record.price);
+  if (!price || price.value > MAX_PAID_AMOUNT_USD) return { ok: false, error: "bad_price" };
 
-  const productType = isProductType(record.productType) ? record.productType : "merch";
+  const requestedFulfillment = record.fulfillmentKind;
+  if (requestedFulfillment !== undefined && !isFulfillmentKind(requestedFulfillment)) return { ok: false, error: "bad_fulfillment_kind" };
+  const fulfillmentKind = requestedFulfillment ?? fulfillmentKindForProductType(productTypeFrom(record));
+  const productType = record.productType !== undefined || record.product_type !== undefined
+    ? productTypeFrom(record)
+    : productTypeForFulfillmentKind(fulfillmentKind);
   const inventory = normalizeInventory(record.inventory);
+  if (fulfillmentKind === "physical" && inventory === null) return { ok: false, error: "physical_inventory_required" };
+  const resource = parseResourceIntent(record.resource);
+  if (record.resource !== undefined && !resource) return { ok: false, error: "bad_resource_reference" };
   const description = trimBounded(record.description, 240);
   const imageColor = normalizeHexColor(record.imageColor) ?? defaultProductColor(name);
   const imageUrl = normalizeHttpsUrl(record.imageUrl);
@@ -73,14 +91,18 @@ export function parseCreatorProductInput(
       playbackId,
       name,
       ...(description ? { description } : {}),
-      price,
+      price: price.value,
+      priceUsdcUnits: price.units,
       currency: "USDC",
       imageColor,
       ...(imageUrl ? { imageUrl } : {}),
       productType,
+      fulfillmentKind,
       inventory,
       subsOnly: Boolean(record.subsOnly),
+      allowRepeatPurchase: false,
       status: "active",
+      ...(resource ? { resource } : {}),
     },
   };
 }
@@ -93,12 +115,15 @@ export function creatorProductToRow(product: CreatorProductDraft, id: string) {
     name: product.name,
     description: product.description ?? null,
     price: product.price,
+    price_usdc_units: product.priceUsdcUnits,
     currency: "USDC",
     image_color: product.imageColor,
     image_url: product.imageUrl ?? null,
     product_type: product.productType,
+    fulfillment_kind: product.fulfillmentKind,
     inventory: product.inventory,
     subs_only: product.subsOnly,
+    allow_repeat_purchase: product.allowRepeatPurchase,
     status: product.status,
   };
 }
@@ -118,6 +143,7 @@ type EditParseResult = ValidationResult<CreatorProductEditRow>;
  */
 export function parseCreatorProductEditInput(input: unknown): EditParseResult {
   const record = asRecord(input);
+  if (hasProtectedProductField(record)) return { ok: false, error: "protected_product_field" };
   const patch: CreatorProductEditRow = {};
 
   if (record.name !== undefined) {
@@ -126,14 +152,30 @@ export function parseCreatorProductEditInput(input: unknown): EditParseResult {
     patch.name = name;
   }
   if (record.price !== undefined) {
-    const price = normalizePositiveMoney(record.price);
-    if (!price || price > MAX_PAID_AMOUNT_USD) return { ok: false, error: "bad_price" };
-    patch.price = price;
+    const price = parseUsdcPrice(record.price);
+    if (!price || price.value > MAX_PAID_AMOUNT_USD) return { ok: false, error: "bad_price" };
+    patch.price = price.value;
   }
   if (record.inventory !== undefined) patch.inventory = normalizeInventory(record.inventory);
   if (record.description !== undefined) patch.description = trimBounded(record.description, 240) ?? null;
   if (record.subsOnly !== undefined) patch.subs_only = Boolean(record.subsOnly);
-  if (record.productType !== undefined && isProductType(record.productType)) patch.product_type = record.productType;
+  const type = record.productType ?? record.product_type;
+  if (type !== undefined) {
+    if (!isProductType(type)) return { ok: false, error: "bad_product_type" };
+    patch.product_type = type;
+    patch.fulfillment_kind = fulfillmentKindForProductType(type);
+  }
+  if (record.fulfillmentKind !== undefined) {
+    if (!isFulfillmentKind(record.fulfillmentKind)) return { ok: false, error: "bad_fulfillment_kind" };
+    patch.fulfillment_kind = record.fulfillmentKind;
+    if (record.productType === undefined && record.product_type === undefined) patch.product_type = productTypeForFulfillmentKind(record.fulfillmentKind);
+  }
+  if (record.allowRepeatPurchase !== undefined) patch.allow_repeat_purchase = Boolean(record.allowRepeatPurchase);
+  if (record.resource !== undefined) {
+    const resource = parseResourceIntent(record.resource);
+    if (!resource) return { ok: false, error: "bad_resource_reference" };
+    patch.resource = resource;
+  }
   if (record.imageColor !== undefined) {
     const color = normalizeHexColor(record.imageColor);
     if (color) patch.image_color = color;
@@ -169,9 +211,10 @@ export function buildFeaturedProductRow({
   };
 }
 
-function normalizeInventory(value: unknown): number {
+function normalizeInventory(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
   const amount = Number(value);
-  if (!Number.isFinite(amount) || amount < 0) return 0;
+  if (!Number.isFinite(amount) || amount < 0) return null;
   return Math.min(999999, Math.floor(amount));
 }
 
@@ -181,6 +224,45 @@ function defaultProductColor(_name: string): string {
 
 function isProductType(value: unknown): value is ProductType {
   return isOneOf(value, PRODUCT_TYPES);
+}
+
+function productTypeFrom(record: Record<string, unknown>): ProductType {
+  const type = record.productType ?? record.product_type;
+  return isProductType(type) ? type : "merch";
+}
+
+function fulfillmentKindForProductType(productType: ProductType): FulfilmentKind {
+  return productType === "physical" || productType === "merch" ? "physical" : "digital";
+}
+
+function productTypeForFulfillmentKind(kind: FulfilmentKind): ProductType {
+  return kind === "physical" ? "merch" : "digital";
+}
+
+function isFulfillmentKind(value: unknown): value is FulfilmentKind {
+  return isOneOf(value, FULFILLMENT_KINDS);
+}
+
+function parseResourceIntent(value: unknown): ProductResourceIntent | undefined {
+  const resource = asRecord(value);
+  const kind = resource.kind;
+  const playbackId = trimBounded(resource.playbackId, 80);
+  return (kind === "stream" || kind === "video") && playbackId ? { kind, playbackId } : undefined;
+}
+
+function hasProtectedProductField(record: Record<string, unknown>): boolean {
+  return ["creatorDestination", "creator_destination", "recipient", "priceUsdcUnits", "price_usdc_units", "resourceReference", "resource_reference", "deliveryCiphertext", "delivery_ciphertext"].some(
+    (field) => record[field] !== undefined,
+  );
+}
+
+function parseUsdcPrice(value: unknown): { value: number; units: number } | null {
+  const text = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
+  if (!/^\d+(?:\.\d{1,6})?$/.test(text)) return null;
+  const [whole, fraction = ""] = text.split(".");
+  const units = Number(whole) * 1_000_000 + Number((fraction + "000000").slice(0, 6));
+  if (!Number.isSafeInteger(units) || units <= 0) return null;
+  return { value: units / 1_000_000, units };
 }
 
 function isProductStatus(value: unknown): value is ProductStatus {
