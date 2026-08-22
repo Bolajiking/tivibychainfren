@@ -47,9 +47,14 @@ export async function PATCH(req: Request, context: Context) {
   if (order.error || !order.data || !canUpdateFulfillment(owner.walletAddresses.map(normalizeAddress), {
     buyerAddress: String(order.data.buyer_address), sellerAddress: String(order.data.seller_address), fulfillmentStatus: order.data.fulfillment_status,
   }, next)) return missing();
+  // Compare-and-swap the transition source as well as the authorized seller.
+  // A competing cancellation can therefore never be overwritten by a stale
+  // pending → processing request.
   const updated = await db.from("orders").update({ fulfillment_status: next }).eq("id", order.data.id).eq("seller_address", order.data.seller_address)
+    .eq("fulfillment_status", order.data.fulfillment_status)
     .select(ORDER_COLUMNS).maybeSingle();
-  if (updated.error || !updated.data) return NextResponse.json({ ok: false, error: "orders_failed" }, { status: 500 });
+  if (updated.error) return NextResponse.json({ ok: false, error: "orders_failed" }, { status: 500 });
+  if (!updated.data) return NextResponse.json({ ok: false, error: "fulfillment_state_changed" }, { status: 409 });
   return NextResponse.json({ ok: true, order: receipt(updated.data) });
 }
 

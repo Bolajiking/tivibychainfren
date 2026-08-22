@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadTsModule } from "./helpers/load-ts-module.mjs";
+import { readFile } from "node:fs/promises";
 
 const policy = await loadTsModule(new URL("../src/lib/commerce-routes.ts", import.meta.url));
 
@@ -40,6 +41,13 @@ test("only a creator seller can make an allowed fulfillment transition", () => {
   assert.equal(policy.canUpdateFulfillment([buyer], order, "processing"), false);
   assert.equal(policy.canUpdateFulfillment([creator], order, "delivered"), false);
   assert.equal(policy.canUpdateFulfillment([stranger], order, "processing"), false);
+});
+
+test("fulfillment writes compare-and-swap the authorized seller's prior state", async () => {
+  const route = await readFile(new URL("../src/app/api/orders/[orderId]/route.ts", import.meta.url), "utf8");
+  assert.match(route, /\.eq\("seller_address", order\.data\.seller_address\)/);
+  assert.match(route, /\.eq\("fulfillment_status", order\.data\.fulfillment_status\)/);
+  assert.match(route, /fulfillment_state_changed/);
 });
 
 test("failed verification cleanup is limited to the requesting buyer's matching unconsumed checkout", () => {
