@@ -6,6 +6,7 @@ import { requirePrivyUser, PrivyAuthError } from "@/lib/auth/server";
 import { config } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
 import type { Stream, Video } from "@/lib/types";
+import { hasCommercePlaybackAccess, type CommercePlaybackEntitlement } from "@/lib/commerce-playback-access";
 
 /**
  * Protected playback resolver. The URL parameter is TiVi's resource id, not a
@@ -32,7 +33,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   }
 
   const subscriptions = await findSubscriptions(resource.creatorId, viewer.walletAddresses);
-  if (!hasProtectedPlaybackAccess({ resource, wallets: viewer.walletAddresses, subscriptions })) {
+  const commerceEntitlements = await findCommerceEntitlements(viewer.walletAddresses, resource.playbackId);
+  if (!hasProtectedPlaybackAccess({ resource, wallets: viewer.walletAddresses, subscriptions })
+    && !hasCommercePlaybackAccess(commerceEntitlements, viewer.walletAddresses, resource.playbackId)) {
     return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status: 403, headers: noStore });
   }
 
@@ -47,6 +50,33 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   const info = await getPlaybackInfo(providerPlaybackId, { mode });
   if (info.state !== "ready") return NextResponse.json(info, { headers: noStore });
   return NextResponse.json({ ...info, token: await createPlaybackToken({ playbackId: providerPlaybackId, viewerId: viewer.userId, issuer, privateKey, publicKey }), tokenExpiresAt: playbackTokenExpiresAt() }, { headers: noStore });
+}
+
+async function findCommerceEntitlements(walletAddresses: string[], playbackId: string): Promise<CommercePlaybackEntitlement[]> {
+  const db = supabaseAdmin();
+  if (!db || !walletAddresses.length || !playbackId) return [];
+  const wallets = walletAddresses.map((address) => address.toLowerCase());
+  const { data: entitlements, error } = await db.from("commerce_entitlements")
+    .select("product_id,buyer_address,expires_at,revoked_at")
+    .in("buyer_address", wallets)
+    .is("revoked_at", null);
+  if (error || !entitlements?.length) return [];
+  const productIds = [...new Set(entitlements.map((row) => String(row.product_id)))];
+  const { data: resources, error: resourceError } = await db.from("product_private_resources")
+    .select("product_id,resource_reference")
+    .in("product_id", productIds)
+    .eq("resource_reference", playbackId);
+  if (resourceError || !resources?.length) return [];
+  const references = new Map(resources.map((row) => [String(row.product_id), String(row.resource_reference)]));
+  return entitlements.flatMap((row) => {
+    const resourceReference = references.get(String(row.product_id));
+    return resourceReference ? [{
+      buyerAddress: String(row.buyer_address),
+      resourceReference,
+      expiresAt: row.expires_at ? String(row.expires_at) : null,
+      revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+    }] : [];
+  });
 }
 
 const noStore = { "cache-control": "no-store" };
