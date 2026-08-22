@@ -57,7 +57,7 @@ export function PurchaseSheet({
       moment: "buy",
       amountUsd: product!.price,
       recipient: product!.creatorId,
-      product: { id: product!.id, name: product!.name, imageColor: product!.imageColor },
+      product: { id: product!.id, name: product!.name, imageColor: product!.imageColor, fulfillmentKind: product!.fulfillmentKind, productType: product!.productType },
     });
     if (tx) {
       setReceipt({ ref: referenceFrom(tx) });

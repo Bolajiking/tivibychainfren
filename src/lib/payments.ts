@@ -64,6 +64,32 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
 type SettleArgs = SettlementRequestArgs;
 export type SettlePaymentResult = SettlementResponse;
 
+export type CommerceQuoteResult =
+  | { ok: true; destination: string; amountUsd: number; fulfillmentKind: string; offerRevision: number }
+  | { ok: false; error: string };
+
+/** Fetches the narrowly-scoped, authenticated payment destination for a buy. */
+export async function getCommerceQuote(productId: string, walletAddress: string): Promise<CommerceQuoteResult> {
+  try {
+    const token = await getAccessToken();
+    const res = await fetch("/api/payments/quote", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(MOCK_MODE ? { "x-tvinbio-wallet": walletAddress.toLowerCase() } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ productId, ...(MOCK_MODE ? { walletAddress } : {}) }),
+    });
+    const json = await res.json().catch(() => null) as Record<string, unknown> | null;
+    if (res.ok && json?.ok === true && typeof json.destination === "string" && typeof json.amountUsd === "number"
+      && typeof json.fulfillmentKind === "string" && typeof json.offerRevision === "number") {
+      return { ok: true, destination: json.destination, amountUsd: json.amountUsd, fulfillmentKind: json.fulfillmentKind, offerRevision: json.offerRevision };
+    }
+    return { ok: false, error: typeof json?.error === "string" ? json.error : "quote_failed" };
+  } catch { return { ok: false, error: "quote_unreachable" }; }
+}
+
 /**
  * Server-side trust gate. POSTs the txHash to /api/payments/settle, which
  * verifies the transfer on-chain (reads the Base receipt) before writing DB
@@ -82,6 +108,7 @@ export async function settlePayment(args: SettleArgs): Promise<SettlePaymentResu
       method: "POST",
       headers: {
         "content-type": "application/json",
+        ...(MOCK_MODE ? { "x-tvinbio-wallet": args.payer.toLowerCase() } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(settlementRequest(args)),

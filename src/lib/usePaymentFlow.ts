@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { sendUsdcPayment, settlePayment } from "@/lib/payments";
+import { getCommerceQuote, sendUsdcPayment, settlePayment } from "@/lib/payments";
+import { validateCommerceCheckout } from "@/lib/commerce-payment";
 import { refreshBalance } from "@/lib/payments/refresh";
 import { useSession, type WalletTxKind } from "@/lib/store/session";
 import type { MoneyMoment, PaymentPhase } from "@/lib/types";
@@ -9,13 +10,13 @@ import type { MoneyMoment, PaymentPhase } from "@/lib/types";
 interface RunArgs {
   moment: MoneyMoment;
   amountUsd: number;
-  recipient: string;
+  recipient?: string;
   /** local access keys to mark unlocked optimistically (unlock/subscribe) */
   unlockKeys?: string[];
   /** gated resource being unlocked/tipped (drives server-side DB writes) */
   resource?: { kind: "stream" | "video"; playbackId: string; viewMode?: string };
   /** product being bought */
-  product?: { id: string; name: string; imageColor?: string };
+  product?: { id: string; name: string; imageColor?: string; fulfillmentKind?: string; productType?: string };
   /** server-issued checkout session; only used for physical settlement */
   checkoutSessionId?: string;
   /** optional tip message + display handle */
@@ -54,23 +55,36 @@ export function usePaymentFlow() {
       }
 
       try {
+        let paymentRecipient = recipient;
+        let paymentAmount = amountUsd;
+        if (moment === "buy") {
+          const checkoutError = validateCommerceCheckout(product, checkoutSessionId);
+          if (checkoutError) throw new Error(checkoutError);
+          if (!product) throw new Error("bad_product");
+          const quote = await getCommerceQuote(product.id, activeUser.walletAddress);
+          if (!quote.ok) throw new Error(quote.error);
+          if (activeUser.balanceUsd < quote.amountUsd) throw new Error("insufficient_balance");
+          paymentRecipient = quote.destination;
+          paymentAmount = quote.amountUsd;
+        }
+        if (!paymentRecipient) throw new Error("bad_recipient");
         setPhase("preparing");
         const txHash = await sendUsdcPayment({
           payerAddress: activeUser.walletAddress,
-          recipientAddress: recipient,
-          amountUsd,
+          recipientAddress: paymentRecipient,
+          amountUsd: paymentAmount,
         });
 
         setPhase("confirming");
         // Server verifies the transfer on-chain, then writes the DB state that
         // grants access / records the order. Mock mode short-circuits to true.
         const settled = await settlePayment({
-          moment, txHash, payer: activeUser.walletAddress, recipient, amountUsd,
+          moment, txHash, payer: activeUser.walletAddress, recipient: paymentRecipient, amountUsd: paymentAmount,
           resource, product, checkoutSessionId, message, sender,
         });
         if (!settled.ok) throw new Error(settled.error);
 
-        spend(amountUsd);
+        spend(paymentAmount);
         unlockKeys.forEach(markUnlocked);
 
         // Record the money moment in the wallet ledger, then reconcile to the
@@ -80,7 +94,7 @@ export function usePaymentFlow() {
             kind: moment as WalletTxKind,
             label: txLabel(moment, product?.name, recipientName),
             sub: recipientName ?? "TVinBio",
-            amountUsd: -amountUsd,
+            amountUsd: -paymentAmount,
             txHash,
           });
         }
@@ -122,6 +136,8 @@ function paymentErrorMessage(code: string): string {
       return "This content is missing payment details. Refresh and try again.";
     case "bad_product":
       return "This product is missing checkout details. Refresh and try again.";
+    case "checkout_required":
+      return "Add delivery details before paying for this physical item.";
     case "product_unavailable":
       return "This item is no longer available.";
     case "duplicate_purchase":

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadTsModule } from "./helpers/load-ts-module.mjs";
+import { readFile } from "node:fs/promises";
 
 const commerce = await loadTsModule(new URL("../src/lib/commerce.ts", import.meta.url));
 const commerceMock = await loadTsModule(new URL("../src/lib/commerce-mock.ts", import.meta.url));
 const settlementAdapter = await loadTsModule(new URL("../src/lib/payment-settlement.ts", import.meta.url));
+const commercePayment = await loadTsModule(new URL("../src/lib/commerce-payment.ts", import.meta.url));
 
 test("physical delivery requires finite inventory", () => {
   assert.deepEqual(commerce.validateFulfilmentInventory({ kind: "physical", inventory: 1 }), {
@@ -77,6 +79,28 @@ test("buy settlement adapter sends only identity and product id, then preserves 
   assert.deepEqual(settlementAdapter.settlementResponse({ ok: false, outcome: "oversold", error: "oversold" }), {
     ok: false, error: "oversold", outcome: "oversold",
   });
+});
+
+test("physical purchases require checkout before a wallet transfer can be prepared", () => {
+  assert.equal(commercePayment.validateCommerceCheckout({ id: "p", fulfillmentKind: "physical" }), "checkout_required");
+  assert.equal(commercePayment.validateCommerceCheckout({ id: "p", fulfillmentKind: "physical" }, "session-1"), null);
+  assert.equal(commercePayment.validateCommerceCheckout({ id: "p", fulfillmentKind: "digital" }), null);
+});
+
+test("mock settlement requests carry the supported wallet identity header", async () => {
+  const source = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
+  assert.match(source, /x-tvinbio-wallet/);
+  const route = await readFile(new URL("../src/app/api/payments/settle/route.ts", import.meta.url), "utf8");
+  assert.match(route, /resolveOwner\(req, body\)/);
+  assert.match(route, /settleMockCommercePayment/);
+});
+
+test("payment quote keeps the destination out of public product projections", async () => {
+  const publicMap = await readFile(new URL("../src/lib/db/map.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(publicMap.match(/PUBLIC_PRODUCT_COLUMNS[^\n]*/)?.[0] ?? "", /creator_destination/);
+  const quoteRoute = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
+  assert.match(quoteRoute, /resolveOwner/);
+  assert.match(quoteRoute, /creator_destination/);
 });
 
 test("physical fulfilment status transitions allow only the defined lifecycle", () => {
