@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Audit or migrate every mapped TiVi stream/replay to Livepeer JWT playback. */
 import { createClient } from "@supabase/supabase-js";
+import WebSocket from "ws";
 
 const apply = process.argv.includes("--apply");
 const apiKey = process.env.LIVEPEER_API_KEY;
@@ -11,7 +12,10 @@ if (apply && process.env.LIVEPEER_POLICY_MIGRATION_CONFIRM !== "protect-existing
   throw new Error("Refusing provider changes. Set LIVEPEER_POLICY_MIGRATION_CONFIRM=protect-existing with --apply.");
 }
 
-const db = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
+const db = createClient(supabaseUrl, serviceKey, {
+  auth: { persistSession: false },
+  realtime: { transport: WebSocket },
+});
 const [streams, videos] = await Promise.all([
   db.from("streams").select("playback_id,livepeer_id").not("livepeer_id", "is", null),
   db.from("videos").select("playback_id,livepeer_id").not("livepeer_id", "is", null),
@@ -23,20 +27,43 @@ const resources = [
   ...(videos.data ?? []).map((row) => ({ kind: "asset", tiviId: String(row.playback_id), providerId: String(row.livepeer_id) })),
 ];
 
-let protectedCount = 0;
+const audited = [];
 for (const resource of resources) {
   const current = await providerRequest(resource.kind, resource.providerId, "GET");
-  if (current?.playbackPolicy?.type !== "jwt") {
-    console.log(`${apply ? "protect" : "would protect"}: ${resource.kind} ${resource.tiviId}`);
-    if (apply) await providerRequest(resource.kind, resource.providerId, "PATCH", { playbackPolicy: { type: "jwt" } });
-  }
-  if (apply) {
-    const verified = await providerRequest(resource.kind, resource.providerId, "GET");
-    if (verified?.playbackPolicy?.type !== "jwt") throw new Error(`verify failed for ${resource.kind} ${resource.tiviId}`);
-  }
-  protectedCount += 1;
+  audited.push({ ...resource, originalPolicy: current?.playbackPolicy ?? { type: "public" } });
+  if (current?.playbackPolicy?.type !== "jwt") console.log(`${apply ? "protect" : "would protect"}: ${resource.kind} ${resource.tiviId}`);
 }
-console.log(`${apply ? "Verified" : "Audited"} ${protectedCount} mapped Livepeer resources${apply ? " with JWT playback" : "; no provider changes made"}.`);
+
+const changed = audited.filter((resource) => resource.originalPolicy?.type !== "jwt");
+if (apply) {
+  const applied = [];
+  try {
+    for (const resource of changed) {
+      await providerRequest(resource.kind, resource.providerId, "PATCH", { playbackPolicy: { type: "jwt" } });
+      applied.push(resource);
+    }
+    for (const resource of audited) {
+      const verified = await providerRequest(resource.kind, resource.providerId, "GET");
+      if (verified?.playbackPolicy?.type !== "jwt") throw new Error(`verify failed for ${resource.kind} ${resource.tiviId}`);
+    }
+  } catch (error) {
+    await restoreOriginalPolicies(applied);
+    throw error;
+  }
+}
+console.log(`${apply ? "Verified" : "Audited"} ${audited.length} mapped Livepeer resources${apply ? " with JWT playback" : "; no provider changes made"}.`);
+
+async function restoreOriginalPolicies(applied) {
+  const failures = [];
+  for (const resource of [...applied].reverse()) {
+    try {
+      await providerRequest(resource.kind, resource.providerId, "PATCH", { playbackPolicy: resource.originalPolicy });
+    } catch {
+      failures.push(`${resource.kind} ${resource.tiviId}`);
+    }
+  }
+  if (failures.length) throw new Error(`policy migration failed and rollback also failed for: ${failures.join(", ")}`);
+}
 
 async function providerRequest(kind, id, method, body) {
   const response = await fetch(`https://livepeer.studio/api/${kind}/${encodeURIComponent(id)}`, {

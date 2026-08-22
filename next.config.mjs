@@ -10,6 +10,27 @@ const nextConfig = {
   // external forces Next to keep it as a real node_modules dependency in
   // every function bundle instead of trying to trace/bundle it.
   serverExternalPackages: ["ws"],
+  webpack(config) {
+    // Privy declares integrations for every supported wallet ecosystem as
+    // optional peers. TiVi is Ethereum/Base-only, and bundling the Solana mini
+    // app peer would also require Node 22. Exclude that unreachable feature.
+    config.resolve.alias["@farcaster/mini-app-solana"] = false;
+
+    // Keep an enabled on-ramp honest: once configured, its Stripe peer must be
+    // installed. With no provider configured, omit Privy's unreachable screen.
+    if (!process.env.ONRAMP_PROVIDER) {
+      config.resolve.alias["@stripe/crypto"] = false;
+    }
+
+    config.ignoreWarnings = [
+      ...(config.ignoreWarnings ?? []),
+      {
+        module: /ox[\\/]_esm[\\/]tempo[\\/]internal[\\/]virtualMasterPool\.js/,
+        message: /Critical dependency/,
+      },
+    ];
+    return config;
+  },
   async headers() {
     return [
       {

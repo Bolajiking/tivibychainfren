@@ -9,4 +9,8 @@ test("Livepeer policy migration is dry-run by default and verifies every applied
   assert.match(source, /LIVEPEER_POLICY_MIGRATION_CONFIRM/);
   assert.match(source, /playbackPolicy:\s*\{\s*type:\s*["']jwt["']/);
   assert.match(source, /verify/i);
+  assert.match(source, /from ["']ws["']/);
+  assert.match(source, /transport:\s*WebSocket/);
+  assert.match(source, /restoreOriginalPolicies/);
+  assert.match(source, /originalPolicy/);
 });
