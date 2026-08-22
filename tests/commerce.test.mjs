@@ -46,6 +46,7 @@ test("commerce outcome mapping exposes terminal purchase outcomes", () => {
   assert.deepEqual(commerce.resolveCommerceSettlementOutcome("duplicate_purchase"), { kind: "duplicate_purchase" });
   assert.deepEqual(commerce.resolveCommerceSettlementOutcome("oversold"), { kind: "oversold" });
   assert.deepEqual(commerce.resolveCommerceSettlementOutcome("checkout_expired"), { kind: "checkout_expired" });
+  assert.deepEqual(commerce.resolveCommerceSettlementOutcome("delivery_required"), { kind: "delivery_required" });
   assert.deepEqual(commerce.resolveCommerceSettlementOutcome("price_or_product_changed"), { kind: "price_or_product_changed" });
 });
 

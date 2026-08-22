@@ -21,6 +21,7 @@ export type CommerceSettlementOutcome =
   | "duplicate_purchase"
   | "oversold"
   | "checkout_expired"
+  | "delivery_required"
   | "price_or_product_changed";
 
 export const PHYSICAL_FULFILMENT_TRANSITIONS: Readonly<
@@ -81,6 +82,8 @@ export function resolveCommerceSettlementOutcome(outcome: CommerceSettlementOutc
       return { kind: "oversold" };
     case "checkout_expired":
       return { kind: "checkout_expired" };
+    case "delivery_required":
+      return { kind: "delivery_required" };
     case "price_or_product_changed":
       return { kind: "price_or_product_changed" };
   }

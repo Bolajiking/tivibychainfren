@@ -134,7 +134,7 @@ alter table settled_payments
 alter table settled_payments drop constraint if exists settled_payments_commerce_outcome_check;
 alter table settled_payments add constraint settled_payments_commerce_outcome_check check (
   commerce_outcome is null or commerce_outcome in
-    ('settled', 'duplicate_purchase', 'oversold', 'checkout_expired', 'price_or_product_changed')
+    ('settled', 'duplicate_purchase', 'oversold', 'checkout_expired', 'delivery_required', 'price_or_product_changed')
 );
 
 create table if not exists commerce_checkout_sessions (
@@ -212,6 +212,7 @@ declare
   v_existing settled_payments%rowtype;
   v_order_id uuid;
   v_checkout commerce_checkout_sessions%rowtype;
+  v_delivery_id uuid;
   v_reserved integer;
   v_claimed boolean;
 begin
@@ -260,6 +261,17 @@ begin
       update settled_payments set commerce_outcome = 'checkout_expired' where tx_hash = p_tx_hash;
       return jsonb_build_object('outcome', 'checkout_expired', 'order_id', null);
     end if;
+    -- Delivery data is encrypted by the trusted server and bound to this
+    -- buyer/product checkout session. Never create a physical order without it.
+    select e.id into v_delivery_id from order_delivery_envelopes e
+      join commerce_checkout_sessions c on c.id = e.checkout_session_id
+      where e.checkout_session_id = p_checkout_session_id
+        and c.product_id = p_product_id and c.buyer_address = lower(p_payer)
+        and e.deleted_at is null and e.envelope is not null for update;
+    if not found then
+      update settled_payments set commerce_outcome = 'delivery_required' where tx_hash = p_tx_hash;
+      return jsonb_build_object('outcome', 'delivery_required', 'order_id', null);
+    end if;
   end if;
 
   if not v_product.allow_repeat_purchase then
@@ -276,6 +288,13 @@ begin
       where id = p_product_id and inventory is not null and inventory > 0
       returning inventory into v_reserved;
     if not found then
+      -- The claim was created in this same transaction; do not let an
+      -- oversold attempt block a later purchase after stock is replenished.
+      if coalesce(v_claimed, false) then
+        delete from commerce_purchase_claims
+          where product_id = p_product_id and buyer_address = lower(p_payer)
+            and order_id is null;
+      end if;
       update settled_payments set commerce_outcome = 'oversold' where tx_hash = p_tx_hash;
       return jsonb_build_object('outcome', 'oversold', 'order_id', null);
     end if;

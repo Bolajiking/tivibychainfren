@@ -176,6 +176,7 @@ export type CommerceOutcome =
   | { kind: "duplicate_purchase" }
   | { kind: "oversold" }
   | { kind: "checkout_expired" }
+  | { kind: "delivery_required" }
   | { kind: "price_or_product_changed" };
 
 export interface MembershipEntitlement {
