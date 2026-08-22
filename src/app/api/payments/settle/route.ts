@@ -218,7 +218,11 @@ async function settleBuy(req: Request, body: SettlePaymentBody, txHash: string, 
   if (!isEvmAddress(payer)) return bad("bad_payer");
 
   if (MOCK_MODE) {
-    const result = settleMockCommercePayment({ txHash, payer, productId: product.id, checkoutSessionId });
+    const mockProduct = (await import("@/lib/mock/seed")).products.find((candidate) => candidate.id === product.id);
+    const result = settleMockCommercePayment({ txHash, payer, productId: product.id, checkoutSessionId, ...(mockProduct ? { mockOffer: {
+      sellerAddress: mockProduct.creatorId, name: mockProduct.name, amount: mockProduct.price,
+      fulfillmentKind: mockProduct.fulfillmentKind ?? (mockProduct.productType === "physical" || mockProduct.productType === "merch" ? "physical" : "digital"), imageColor: mockProduct.imageColor,
+    } } : {}) });
     return commerceResponse(result, txHash);
   }
 

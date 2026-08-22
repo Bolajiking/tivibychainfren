@@ -4,12 +4,13 @@ import { MOCK_MODE } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
 import { normalizeAddress } from "@/lib/access";
 import { canReadOrder } from "@/lib/commerce-routes";
+import { listMockOrders } from "@/lib/commerce-mock";
 
 /** Collection responses are deliberately receipt-only: delivery PII is never listed. */
 export async function GET(req: Request) {
   let owner;
   try { owner = await resolveOwner(req); } catch (error) { return authError(error); }
-  if (MOCK_MODE) return NextResponse.json({ ok: true, orders: [] });
+  if (MOCK_MODE) return NextResponse.json({ ok: true, orders: listMockOrders(owner.walletAddresses) });
   const db = supabaseAdmin();
   if (!db) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
   const wallets = [...new Set(owner.walletAddresses.map(normalizeAddress).filter(Boolean))];

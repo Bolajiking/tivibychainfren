@@ -8,6 +8,7 @@ import { asRecord } from "@/lib/input-normalizers";
 import { buyerSafeCheckoutReceipt, canCreateCheckout, checkoutBinding } from "@/lib/commerce-routes";
 import { encryptOrderDelivery, orderDeliveryKeyringFromServerEnvironment } from "@/lib/order-delivery";
 import { parseOrderDelivery } from "@/lib/order-delivery-schema";
+import { createMockCheckoutSession } from "@/lib/commerce-mock";
 
 export async function POST(req: Request) {
   let body: Record<string, unknown>;
@@ -25,9 +26,8 @@ export async function POST(req: Request) {
     if (!product || !canCreateCheckout(buyerAddress, { status: product.status, fulfillmentKind: physical ? "physical" : "digital" })) return bad("bad_product");
     const binding = checkoutBinding(buyerAddress, { id: product.id, status: product.status, fulfillmentKind: "physical", offerRevision: 1 });
     if (!binding) return bad("bad_product");
-    return NextResponse.json(buyerSafeCheckoutReceipt({
-      id: `mock-checkout:${buyerAddress}:${product.id}:1:delivery`, ...binding,
-    }));
+    const session = createMockCheckoutSession({ productId: product.id, buyerAddress, delivery });
+    return NextResponse.json(buyerSafeCheckoutReceipt({ id: session.id, ...binding }));
   }
 
   const keyring = orderDeliveryKeyringFromServerEnvironment();

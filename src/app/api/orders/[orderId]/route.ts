@@ -6,6 +6,7 @@ import { normalizeAddress } from "@/lib/access";
 import { asRecord } from "@/lib/input-normalizers";
 import { canReadOrder, canUpdateFulfillment, isPhysicalFulfilmentStatus } from "@/lib/commerce-routes";
 import { decryptOrderDelivery, orderDeliveryKeyringFromServerEnvironment } from "@/lib/order-delivery";
+import { getMockOrder, updateMockOrder } from "@/lib/commerce-mock";
 
 type Context = { params: Promise<{ orderId: string }> };
 const ORDER_COLUMNS = "id,product_id,buyer_address,seller_address,amount,tx_hash,status,product_snapshot,offer_revision,fulfillment_status,created_at,fulfilled_at,cancelled_at";
@@ -13,7 +14,12 @@ const ORDER_COLUMNS = "id,product_id,buyer_address,seller_address,amount,tx_hash
 export async function GET(req: Request, context: Context) {
   let owner;
   try { owner = await resolveOwner(req); } catch (error) { return authError(error); }
-  if (MOCK_MODE) return missing();
+  if (MOCK_MODE) {
+    const order = getMockOrder((await context.params).orderId, owner.walletAddresses);
+    if (!order) return missing();
+    const { delivery, ...receipt } = order;
+    return NextResponse.json({ ok: true, order: receipt, ...(delivery ? { delivery } : {}) });
+  }
   const db = supabaseAdmin();
   if (!db) return unconfigured();
   const order = await db.from("orders").select(ORDER_COLUMNS).eq("id", (await context.params).orderId).maybeSingle();
@@ -40,7 +46,10 @@ export async function PATCH(req: Request, context: Context) {
   try { owner = await resolveOwner(req, body); } catch (error) { return authError(error); }
   const next = body.fulfillmentStatus;
   if (!isPhysicalFulfilmentStatus(next)) return bad("bad_fulfillment_status");
-  if (MOCK_MODE) return missing();
+  if (MOCK_MODE) {
+    const order = updateMockOrder((await context.params).orderId, owner.walletAddresses, next);
+    return order ? NextResponse.json({ ok: true, order }) : missing();
+  }
   const db = supabaseAdmin();
   if (!db) return unconfigured();
   const order = await db.from("orders").select(ORDER_COLUMNS).eq("id", (await context.params).orderId).maybeSingle();
