@@ -5,7 +5,6 @@ import {
   rowToCreator,
   rowToFeatured,
   rowToNotification,
-  rowToOrder,
   rowToProduct,
   rowToStream,
   rowToVideo,
@@ -17,7 +16,7 @@ import {
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { buildDefaultStreamRow, creatorProfileToRow, parseCreatorProfileInput, type CreatorProfileDraft } from "@/lib/profile";
 import { selectCanonicalStreamRow } from "@/lib/stream-selection";
-import type { CreatorProfilePayload } from "@/lib/types";
+import type { CreatorOrder, CreatorProfilePayload } from "@/lib/types";
 
 type FeaturedProductJoinRow = FeaturedProductRow & { product?: ProductRow | null };
 
@@ -149,7 +148,9 @@ async function loadCreatorPayload(
       ? db.from("featured_products").select(PUBLIC_FEATURED_PRODUCT_COLUMNS).eq("playback_id", streamPlaybackId).order("sort_order")
       : Promise.resolve({ data: [] as FeaturedProductJoinRow[] }),
     db.from("notifications").select("*").eq("creator_id", creatorId).order("created_at", { ascending: false }).limit(100),
-    db.from("orders").select("*").eq("seller_address", creatorId).order("created_at", { ascending: false }).limit(100),
+    // The dashboard only needs a creator-safe receipt. Buyer identity and
+    // delivery information never enter browser state through this payload.
+    db.from("orders").select("id,product_id,amount,tx_hash,status,product_snapshot,created_at").eq("seller_address", creatorId).order("created_at", { ascending: false }).limit(100),
     db.from("subscriptions").select("subscriber_address,expires_at").eq("creator_id", creatorId).limit(1000),
   ]);
   const creatorProfile = rowToCreator(creator.data);
@@ -170,7 +171,24 @@ async function loadCreatorPayload(
       .filter((r: FeaturedProductJoinRow): r is FeaturedProductJoinRow & { product: ProductRow } => Boolean(r.product))
       .map((r) => ({ ...rowToFeatured(r), product: rowToProduct(r.product) })),
     notifications: (notifications.data ?? []).map(rowToNotification),
-    orders: (orders.data ?? []).map(rowToOrder),
+    orders: (orders.data ?? []).map(creatorOrderReceipt),
+  };
+}
+
+function creatorOrderReceipt(row: Record<string, unknown>): CreatorOrder {
+  const snapshot = row.product_snapshot && typeof row.product_snapshot === "object" ? row.product_snapshot as Record<string, unknown> : {};
+  return {
+    id: String(row.id ?? ""),
+    productId: String(row.product_id ?? ""),
+    amount: Number(row.amount ?? 0),
+    txHash: typeof row.tx_hash === "string" ? row.tx_hash : "",
+    status: row.status as CreatorOrder["status"],
+    productSnapshot: {
+      name: typeof snapshot.name === "string" ? snapshot.name : "",
+      price: Number(snapshot.price ?? 0),
+      imageColor: typeof snapshot.imageColor === "string" ? snapshot.imageColor : "#2b2b2b",
+    },
+    createdAt: String(row.created_at ?? ""),
   };
 }
 

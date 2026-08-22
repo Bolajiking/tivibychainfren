@@ -93,6 +93,9 @@ export interface Order {
   createdAt: string;
 }
 
+/** Safe creator-dashboard order shape. Buyer/seller identity stays server-side. */
+export type CreatorOrder = Omit<Order, "buyerAddress" | "sellerAddress">;
+
 export interface FeaturedProduct {
   playbackId: string;
   productId: string;
@@ -148,7 +151,7 @@ export interface CreatorProfilePayload {
   products: Product[];
   featuredProducts: FeaturedProductWithProduct[];
   notifications: CreatorNotification[];
-  orders: Order[];
+  orders: CreatorOrder[];
 }
 
 // ── Money moments ──────────────────────────────────────────────────

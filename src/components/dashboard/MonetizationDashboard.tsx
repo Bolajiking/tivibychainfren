@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { DashboardShell, DashboardEmpty, Panel, StatTile, useCreatorProfile, fallbackStream, PageSkeleton } from "@/components/dashboard/DashboardScaffold";
 import { updateCreatorStream } from "@/lib/creator-client";
 import { useSession } from "@/lib/store/session";
-import type { CreatorNotification, Order } from "@/lib/types";
+import type { CreatorNotification, CreatorOrder } from "@/lib/types";
 
 function shortenAddress(a?: string) {
   return a && a.length > 10 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a ?? "—";
@@ -135,7 +135,7 @@ export function MonetizationDashboard() {
 
 type LedgerRow = { id: string; label: string; sub: string; amount: number; icon: React.ReactNode; tone: string };
 
-function buildLedger(notifications: CreatorNotification[], orders: Order[]): LedgerRow[] {
+function buildLedger(notifications: CreatorNotification[], orders: CreatorOrder[]): LedgerRow[] {
   const fromNotifs: LedgerRow[] = notifications
     .filter((n) => typeof n.amount === "number" && n.amount! > 0)
     .map((n) => ({

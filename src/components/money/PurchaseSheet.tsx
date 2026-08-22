@@ -15,6 +15,9 @@ import { useAuthIntent } from "@/lib/auth/useAuthIntent";
 import { useSession } from "@/lib/store/session";
 import { canFeatureProduct } from "@/lib/product-availability";
 import { approxLocal } from "@/lib/fx";
+import { getAccessToken } from "@/lib/auth/privy-bridge";
+import { MOCK_MODE } from "@/lib/config";
+import { needsDeliveryCheckout, purchaseReceiptDetail, purchaseReceiptTitle } from "@/lib/commerce-ui";
 import type { Product } from "@/lib/types";
 
 /**
@@ -41,6 +44,10 @@ export function PurchaseSheet({
   const subscribed = useSession((s) => (product ? s.isSubscribed(product.creatorId) : false));
   const [fundOpen, setFundOpen] = useState(false);
   const [receipt, setReceipt] = useState<{ ref: string } | null>(null);
+  // Kept only while this sheet is open. Delivery PII is never put in the
+  // session store, receipt, toast, or URL.
+  const [delivery, setDelivery] = useState({ name: "", address: "", city: "", country: "" });
+  const [creatingCheckout, setCreatingCheckout] = useState(false);
 
   const insufficient = error === "insufficient_balance";
   const soldOut = product ? !canFeatureProduct(product) : true;
@@ -53,11 +60,24 @@ export function PurchaseSheet({
   async function buy() {
     if (!requireAuth({ role: "viewer", reason: "buy", subject: creatorName })) return;
     if (unavailable) return;
+    let checkoutSessionId: string | undefined;
+    if (needsDeliveryCheckout(product!)) {
+      if (!delivery.name.trim() || !delivery.address.trim() || !delivery.city.trim() || !delivery.country.trim()) return;
+      setCreatingCheckout(true);
+      try {
+        checkoutSessionId = await createCheckout(product!.id, user!.walletAddress, delivery);
+      } catch {
+        return;
+      } finally {
+        setCreatingCheckout(false);
+      }
+    }
     const tx = await run({
       moment: "buy",
       amountUsd: product!.price,
       recipient: product!.creatorId,
       product: { id: product!.id, name: product!.name, imageColor: product!.imageColor, fulfillmentKind: product!.fulfillmentKind, productType: product!.productType },
+      checkoutSessionId,
     });
     if (tx) {
       setReceipt({ ref: referenceFrom(tx) });
@@ -69,6 +89,7 @@ export function PurchaseSheet({
     if (!next) {
       reset();
       setReceipt(null);
+      setDelivery({ name: "", address: "", city: "", country: "" });
     }
     onOpenChange(next);
   }
@@ -84,7 +105,7 @@ export function PurchaseSheet({
               <span className="grid size-[26px] place-items-center rounded-full border border-earn/40 bg-earn/[0.15]">
                 <Check className="size-3.5 text-earn" />
               </span>
-              <span className="text-[15px] font-semibold text-ink-soft">Order placed</span>
+              <span className="text-[15px] font-semibold text-ink-soft">{purchaseReceiptTitle(product.fulfillmentKind)}</span>
             </div>
             <PaymentReceipt
               lines={[
@@ -95,6 +116,7 @@ export function PurchaseSheet({
                 { label: "ref", value: receipt.ref },
               ]}
             />
+            <p className="text-[12px] leading-relaxed text-muted">{purchaseReceiptDetail(product.fulfillmentKind)}</p>
             {onFollow && (
               <div className="flex items-center gap-3 rounded-[14px] border border-white/[0.08] bg-canvas p-3.5">
                 <div className="flex-1 text-[13px] text-ink-dim">Never miss a drop</div>
@@ -129,6 +151,19 @@ export function PurchaseSheet({
               </div>
             </div>
 
+            {needsDeliveryCheckout(product) && (
+              <div className="mt-4 rounded-[14px] border border-white/[0.08] bg-canvas p-3">
+                <div className="text-[12px] font-semibold text-ink-dim">Delivery details</div>
+                <p className="mt-1 text-[10.5px] leading-relaxed text-faint">Used only to arrange this order and sent securely after you continue.</p>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <input value={delivery.name} onChange={(e) => setDelivery((current) => ({ ...current, name: e.target.value }))} placeholder="Full name" autoComplete="name" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none col-span-2" />
+                  <input value={delivery.address} onChange={(e) => setDelivery((current) => ({ ...current, address: e.target.value }))} placeholder="Street address" autoComplete="street-address" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none col-span-2" />
+                  <input value={delivery.city} onChange={(e) => setDelivery((current) => ({ ...current, city: e.target.value }))} placeholder="City" autoComplete="address-level2" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none" />
+                  <input value={delivery.country} onChange={(e) => setDelivery((current) => ({ ...current, country: e.target.value }))} placeholder="Country" autoComplete="country-name" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none" />
+                </div>
+              </div>
+            )}
+
             {unavailable ? (
               <>
                 <div className="mt-4 rounded-[14px] border border-white/10 bg-white/[0.04] p-3.5 text-[12px] leading-relaxed text-muted">
@@ -148,8 +183,8 @@ export function PurchaseSheet({
                     Add money & buy
                   </Button>
                 ) : (
-                  <Button size="lg" className="mt-3.5 w-full" onClick={buy}>
-                    Buy now ·&nbsp;<span className="receipt">${product.price.toFixed(2)}</span>
+                  <Button size="lg" className="mt-3.5 w-full" onClick={buy} disabled={creatingCheckout}>
+                    {creatingCheckout ? "Saving delivery…" : <>Buy now ·&nbsp;<span className="receipt">${product.price.toFixed(2)} USDC</span></>}
                   </Button>
                 )}
                 {error && !insufficient && <PaymentFailure className="mt-3" onRetry={buy} />}
@@ -175,4 +210,20 @@ export function PurchaseSheet({
 function referenceFrom(tx: string): string {
   const tail = tx.replace(/[^0-9a-zA-Z]/g, "").slice(-5).toUpperCase();
   return `#TB-${tail || "00000"}`;
+}
+
+async function createCheckout(productId: string, walletAddress: string, delivery: Record<string, string>): Promise<string> {
+  const token = await getAccessToken();
+  const response = await fetch("/api/checkout", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(MOCK_MODE ? { "x-tvinbio-wallet": walletAddress.toLowerCase() } : {}),
+    },
+    body: JSON.stringify({ productId, delivery, ...(MOCK_MODE ? { walletAddress } : {}) }),
+  });
+  const value = await response.json().catch(() => null) as { ok?: boolean; checkoutSessionId?: string; error?: string } | null;
+  if (!response.ok || !value?.ok || !value.checkoutSessionId) throw new Error(value?.error ?? "checkout_failed");
+  return value.checkoutSessionId;
 }

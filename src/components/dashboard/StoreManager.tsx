@@ -111,7 +111,7 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
       <div className="mb-5 flex items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[22px] font-semibold tracking-[-0.02em]">Store</h1>
-          <div className="mt-1 text-[12px] text-muted">Products attached to @{creator.username}'s live channel.</div>
+          <div className="mt-1 text-[12px] text-muted">Products attached to @{creator.username}'s channel. Prices are collected in USDC.</div>
         </div>
         <Button size="pill" onClick={openAdd} disabled={!stream}>
           <Plus className="size-4" /> Add product
@@ -170,7 +170,7 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
         </div>
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Product name" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none sm:col-span-2" />
-          <input value={form.price} onChange={(e) => set({ price: e.target.value.replace(/[^0-9.]/g, "") })} placeholder="Price (USD)" inputMode="decimal" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
+          <input value={form.price} onChange={(e) => set({ price: e.target.value.replace(/[^0-9.]/g, "") })} placeholder="Price (USDC)" inputMode="decimal" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
           <input value={form.inventory} onChange={(e) => set({ inventory: e.target.value.replace(/[^0-9]/g, "") })} placeholder="Inventory" inputMode="numeric" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
           <select value={form.productType} onChange={(e) => set({ productType: e.target.value as Product["productType"] })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none sm:col-span-2">
             <option value="merch">Merch</option>

@@ -249,6 +249,16 @@ export function ChannelLanding({
           <span className="receipt">{formatCount(followerCount)} fans</span>
         </div>
 
+        {creator.socialLinks?.length ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {creator.socialLinks.map((link) => (
+              <a key={`${link.kind}-${link.url}`} href={link.url} target="_blank" rel="noreferrer" className="rounded-full border border-white/[0.10] bg-white/[0.035] px-3 py-1.5 text-[11px] font-semibold text-ink-dim transition-colors hover:border-beam/50 hover:text-white">
+                {link.kind || "Link"}
+              </a>
+            ))}
+          </div>
+        ) : null}
+
         {/* ── Engagement: the action row ─────────────────────────────
             The owner is looking at their own page — following or tipping
             themselves is nonsense, so they get their own actions (this is

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { PackageCheck, Radio } from "lucide-react";
 import { StoreManager } from "@/components/dashboard/StoreManager";
+import { OrdersManager } from "@/components/dashboard/OrdersManager";
 import { DashboardSidebar, CreatorBottomNav } from "@/components/nav/Rails";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/components/ui/Media";
@@ -19,6 +20,7 @@ export function StoreDashboard() {
   const hydrated = useStoreHydrated();
   const [payload, setPayload] = useState<CreatorProfilePayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [section, setSection] = useState<"products" | "orders">("products");
 
   useEffect(() => {
     // Wait for the persisted session before deciding (avoids a hard-refresh hang).
@@ -81,7 +83,11 @@ export function StoreDashboard() {
 
   return (
     <StoreShell creator={creator}>
-      <StoreManager initial={payload?.products ?? []} creator={creator} stream={stream} />
+      <div className="mb-5 flex w-fit rounded-xl border border-white/[0.08] bg-white/[0.03] p-1 text-[12px]">
+        <button onClick={() => setSection("products")} className={`rounded-lg px-3 py-1.5 ${section === "products" ? "bg-white/[0.10] font-semibold text-white" : "text-muted"}`}>Products</button>
+        <button onClick={() => setSection("orders")} className={`rounded-lg px-3 py-1.5 ${section === "orders" ? "bg-white/[0.10] font-semibold text-white" : "text-muted"}`}>Orders</button>
+      </div>
+      {section === "products" ? <StoreManager initial={payload?.products ?? []} creator={creator} stream={stream} /> : <OrdersManager orders={payload?.orders ?? []} />}
     </StoreShell>
   );
 }
