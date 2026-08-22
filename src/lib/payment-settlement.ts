@@ -16,7 +16,7 @@ export interface SettlementRequestArgs {
 
 export type SettlementResponse =
   | { ok: true; outcome?: "settled"; orderId?: string; receiptRef?: string }
-  | { ok: false; error: string; outcome?: Exclude<CommerceSettlementOutcome, "settled"> };
+  | { ok: false; error: string; outcome?: Exclude<CommerceSettlementOutcome, "settled">; receiptRef?: string };
 
 export function settlementRequest(args: SettlementRequestArgs) {
   if (args.moment !== "buy") return args;
@@ -40,7 +40,14 @@ export function settlementResponse(value: unknown): SettlementResponse {
   }
   const error = errorFromResponse(value) ?? "settle_failed";
   const outcome = commerceOutcomeFromResponse(value);
-  return { ok: false, error, ...(outcome ? { outcome } : {}) };
+  const receiptRef = stringField(value, "receiptRef");
+  return { ok: false, error, ...(outcome ? { outcome } : {}), ...(receiptRef ? { receiptRef } : {}) };
+}
+
+function stringField(value: unknown, key: string): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const field = (value as Record<string, unknown>)[key];
+  return typeof field === "string" && field ? field : undefined;
 }
 
 function isOkResponse(value: unknown): value is { ok: true; outcome?: unknown; orderId?: unknown; receiptRef?: unknown } {

@@ -39,11 +39,11 @@ export function PurchaseSheet({
   /** Post-purchase capture (F3). Omitted when the fan already follows. */
   onFollow?: () => void;
 }) {
-  const { phase, run, reset, error } = usePaymentFlow();
+  const { phase, run, retrySettlement, hasPendingSettlement, reset, error, errorCode } = usePaymentFlow();
   const { user, requireAuth } = useAuthIntent("viewer");
   const subscribed = useSession((s) => (product ? s.isSubscribed(product.creatorId) : false));
   const [fundOpen, setFundOpen] = useState(false);
-  const [receipt, setReceipt] = useState<{ ref: string } | null>(null);
+  const [receipt, setReceipt] = useState<{ ref: string; outcome: string } | null>(null);
   // Kept only while this sheet is open. Delivery PII is never put in the
   // session store, receipt, toast, or URL.
   const [delivery, setDelivery] = useState({ name: "", address: "", city: "", country: "" });
@@ -94,7 +94,29 @@ export function PurchaseSheet({
       checkoutSessionId,
     });
     if (tx) {
-      setReceipt({ ref: referenceFrom(tx) });
+      setReceipt({ ref: tx.receiptRef ? referenceFrom(tx.receiptRef) : referenceFrom(tx.txHash), outcome: tx.outcome });
+      reset();
+    }
+  }
+
+  async function retryPaidSettlement() {
+    let replacementCheckout: string | undefined;
+    if (fulfillmentKind === "physical" && errorCode === "tx_unverified") {
+      const activeUser = useSession.getState().user;
+      if (!activeUser) return;
+      setCreatingCheckout(true);
+      try {
+        replacementCheckout = await createCheckout(product!.id, activeUser.walletAddress, delivery);
+      } catch (cause) {
+        setCheckoutError(cause instanceof Error ? checkoutErrorMessage(cause.message) : "We couldn't restore your delivery details. Try again.");
+        return;
+      } finally {
+        setCreatingCheckout(false);
+      }
+    }
+    const tx = await retrySettlement(replacementCheckout);
+    if (tx) {
+      setReceipt({ ref: tx.receiptRef ? referenceFrom(tx.receiptRef) : referenceFrom(tx.txHash), outcome: tx.outcome });
       reset();
     }
   }
@@ -119,7 +141,7 @@ export function PurchaseSheet({
               <span className="grid size-[26px] place-items-center rounded-full border border-earn/40 bg-earn/[0.15]">
                 <Check className="size-3.5 text-earn" />
               </span>
-              <span className="text-[15px] font-semibold text-ink-soft">{purchaseReceiptTitle(fulfillmentKind)}</span>
+              <span className="text-[15px] font-semibold text-ink-soft">{receipt.outcome === "settled" ? purchaseReceiptTitle(fulfillmentKind) : "Payment received — we're resolving your order"}</span>
             </div>
             <PaymentReceipt
               lines={[
@@ -130,7 +152,7 @@ export function PurchaseSheet({
                 { label: "ref", value: receipt.ref },
               ]}
             />
-            <p className="text-[12px] leading-relaxed text-muted">{purchaseReceiptDetail(fulfillmentKind)}</p>
+            <p className="text-[12px] leading-relaxed text-muted">{receipt.outcome === "settled" ? purchaseReceiptDetail(fulfillmentKind) : "Your USDC transfer is confirmed. Keep this reference—support can trace it, and you should not pay again."}</p>
             {onFollow && (
               <div className="flex items-center gap-3 rounded-[14px] border border-white/[0.08] bg-canvas p-3.5">
                 <div className="flex-1 text-[13px] text-ink-dim">Never miss a drop</div>
@@ -201,7 +223,7 @@ export function PurchaseSheet({
                     {creatingCheckout ? "Saving delivery…" : <>Buy now ·&nbsp;<span className="receipt">${product.price.toFixed(2)} USDC</span></>}
                   </Button>
                 )}
-                {(error && !insufficient) || checkoutError ? <PaymentFailure className="mt-3" detail={checkoutError ?? error ?? undefined} onRetry={buy} /> : null}
+                {(error && !insufficient) || checkoutError ? <PaymentFailure className="mt-3" detail={checkoutError ?? error ?? undefined} onRetry={hasPendingSettlement ? retryPaidSettlement : buy} /> : null}
               </>
             )}
           </>

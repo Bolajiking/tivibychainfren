@@ -6,6 +6,8 @@ import { validateCommerceCheckout } from "@/lib/commerce-payment";
 import { refreshBalance } from "@/lib/payments/refresh";
 import { useSession, type WalletTxKind } from "@/lib/store/session";
 import type { MoneyMoment, PaymentPhase } from "@/lib/types";
+import { classifyCommercePaymentResult, type PendingSettlement } from "@/lib/payment-recovery";
+import type { CommerceSettlementOutcome } from "@/lib/commerce";
 
 interface RunArgs {
   moment: MoneyMoment;
@@ -26,20 +28,46 @@ interface RunArgs {
   recipientName?: string;
 }
 
+export type PaymentRunResult = {
+  txHash: string;
+  receiptRef?: string;
+  outcome: "settled" | Exclude<CommerceSettlementOutcome, "settled">;
+};
+
 /** Shared payment flow: send the transfer, settle it server-side, then update local state. */
 export function usePaymentFlow() {
   const [phase, setPhase] = useState<PaymentPhase>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [pendingSettlement, setPendingSettlement] = useState<PendingSettlement | null>(null);
   const { user, spend, markUnlocked, addTransaction } = useSession();
 
   const reset = useCallback(() => {
     setPhase("idle");
     setError(null);
+    setErrorCode(null);
+    setPendingSettlement(null);
   }, []);
 
+  const finishLocalPayment = useCallback((args: PendingSettlement, unlockKeys: string[], productName?: string, recipientName?: string) => {
+    spend(args.amountUsd);
+    unlockKeys.forEach(markUnlocked);
+    if (args.moment !== "fund") {
+      addTransaction({
+        kind: args.moment as WalletTxKind,
+        label: txLabel(args.moment, productName, recipientName),
+        sub: recipientName ?? "TVinBio",
+        amountUsd: -args.amountUsd,
+        txHash: args.txHash,
+      });
+    }
+    void refreshBalance();
+  }, [spend, markUnlocked, addTransaction]);
+
   const run = useCallback(
-    async ({ moment, amountUsd, recipient, unlockKeys = [], resource, product, checkoutSessionId, message, sender, recipientName }: RunArgs): Promise<string | null> => {
+    async ({ moment, amountUsd, recipient, unlockKeys = [], resource, product, checkoutSessionId, message, sender, recipientName }: RunArgs): Promise<PaymentRunResult | null> => {
       setError(null);
+      setErrorCode(null);
       const activeUser = useSession.getState().user ?? user;
       if (!activeUser) {
         setError("Please sign in to continue.");
@@ -80,40 +108,55 @@ export function usePaymentFlow() {
         setPhase("confirming");
         // Server verifies the transfer on-chain, then writes the DB state that
         // grants access / records the order. Mock mode short-circuits to true.
-        const settled = await settlePayment({
+        const settlement: PendingSettlement = {
           moment, txHash, payer: activeUser.walletAddress, recipient: paymentRecipient, amountUsd: paymentAmount,
           resource, product, checkoutSessionId, message, sender,
-        });
-        if (!settled.ok) throw new Error(settled.error);
-
-        spend(paymentAmount);
-        unlockKeys.forEach(markUnlocked);
-
-        // Record the money moment in the wallet ledger, then reconcile to the
-        // real on-chain balance (no-op in mock mode).
-        if (moment !== "fund") {
-          addTransaction({
-            kind: moment as WalletTxKind,
-            label: txLabel(moment, product?.name, recipientName),
-            sub: recipientName ?? "TVinBio",
-            amountUsd: -paymentAmount,
-            txHash,
-          });
-        }
-        void refreshBalance();
+        };
+        // From this point onward the transfer is real. Preserve it before any
+        // fallible settlement request so retries can never send USDC again.
+        setPendingSettlement(settlement);
+        finishLocalPayment(settlement, unlockKeys, product?.name, recipientName);
+        const settled = await settlePayment(settlement);
+        const classification = classifyCommercePaymentResult(settled);
+        if (classification.kind === "retryable") throw new Error(classification.error);
 
         setPhase("success");
-        return txHash;
+        setPendingSettlement(null);
+        return { txHash, receiptRef: settled.receiptRef, outcome: classification.kind === "settled" ? "settled" : classification.outcome };
       } catch (e) {
         setPhase("error");
-        setError(e instanceof Error ? paymentErrorMessage(e.message) : "Something went wrong. Try again.");
+        const code = e instanceof Error ? e.message : "unknown";
+        setErrorCode(code);
+        setError(paymentErrorMessage(code));
         return null;
       }
     },
-    [user, spend, markUnlocked, addTransaction],
+    [user, finishLocalPayment],
   );
 
-  return { phase, error, run, reset };
+  const retrySettlement = useCallback(async (checkoutSessionId?: string): Promise<PaymentRunResult | null> => {
+    if (!pendingSettlement) return null;
+    setError(null);
+    setErrorCode(null);
+    setPhase("confirming");
+    const attempt = { ...pendingSettlement, ...(checkoutSessionId ? { checkoutSessionId } : {}) };
+    try {
+      const settled = await settlePayment(attempt);
+      const classification = classifyCommercePaymentResult(settled);
+      if (classification.kind === "retryable") throw new Error(classification.error);
+      setPendingSettlement(null);
+      setPhase("success");
+      return { txHash: attempt.txHash, receiptRef: settled.receiptRef, outcome: classification.kind === "settled" ? "settled" : classification.outcome };
+    } catch (cause) {
+      setPhase("error");
+      const code = cause instanceof Error ? cause.message : "unknown";
+      setErrorCode(code);
+      setError(paymentErrorMessage(code));
+      return null;
+    }
+  }, [pendingSettlement]);
+
+  return { phase, error, errorCode, run, retrySettlement, hasPendingSettlement: pendingSettlement !== null, reset };
 }
 
 function paymentErrorMessage(code: string): string {

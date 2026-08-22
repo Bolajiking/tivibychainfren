@@ -219,7 +219,7 @@ async function settleBuy(req: Request, body: SettlePaymentBody, txHash: string, 
 
   if (MOCK_MODE) {
     const result = settleMockCommercePayment({ txHash, payer, productId: product.id, checkoutSessionId });
-    return commerceResponse(result);
+    return commerceResponse(result, txHash);
   }
 
   const db = supabaseAdmin();
@@ -231,12 +231,12 @@ async function settleBuy(req: Request, body: SettlePaymentBody, txHash: string, 
     .select("id,offer_revision,price_usdc_units,creator_destination")
     .eq("id", product.id)
     .maybeSingle();
-  if (offer.error || !offer.data) return commerceResponse({ outcome: "price_or_product_changed" });
+  if (offer.error || !offer.data) return commerceResponse({ outcome: "price_or_product_changed" }, txHash);
   const destination = normalizeAddress(String(offer.data.creator_destination ?? ""));
   const revision = Number(offer.data.offer_revision);
   const units = Number(offer.data.price_usdc_units);
   if (!isEvmAddress(destination) || !Number.isSafeInteger(revision) || !Number.isSafeInteger(units) || units < 0) {
-    return commerceResponse({ outcome: "price_or_product_changed" });
+    return commerceResponse({ outcome: "price_or_product_changed" }, txHash);
   }
 
   const verified = await verifyUsdcTransfer({
@@ -263,13 +263,13 @@ async function settleBuy(req: Request, body: SettlePaymentBody, txHash: string, 
   return commerceResponse(readCommerceRpcResult(rpc.data, txHash));
 }
 
-function commerceResponse(result: { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string }) {
+function commerceResponse(result: { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string }, fallbackReceiptRef?: string) {
   const ok = result.outcome === "settled";
   return NextResponse.json({
     ok,
     outcome: result.outcome,
     ...(result.orderId ? { orderId: result.orderId } : {}),
-    ...(result.receiptRef ? { receiptRef: result.receiptRef } : {}),
+    ...(result.receiptRef || fallbackReceiptRef ? { receiptRef: result.receiptRef ?? fallbackReceiptRef } : {}),
     ...(!ok ? { error: result.outcome } : {}),
   }, { status: ok ? 200 : 409 });
 }

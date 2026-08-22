@@ -68,7 +68,7 @@ export function TipSheet({
     });
     if (tx) {
       onSent(amount, message);
-      setReceipt({ amount, ref: referenceFrom(tx) });
+      setReceipt({ amount, ref: referenceFrom(tx.txHash) });
       setMessage("");
       reset();
     }
