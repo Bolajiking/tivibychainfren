@@ -1,5 +1,6 @@
 import * as tus from "tus-js-client";
 import { getAccessToken } from "@/lib/auth/privy-bridge";
+import { fetchProtectedPlayback } from "@/lib/livepeer/playback-client";
 import type { Video, VodComment } from "@/lib/types";
 
 /**
@@ -99,9 +100,7 @@ export async function syncVideoStatus(
   video: Pick<Video, "playbackId" | "livepeerPlaybackId">,
   walletAddress?: string,
 ): Promise<Video["status"]> {
-  const resolveId = video.livepeerPlaybackId ?? video.playbackId;
-  const info = await fetch(`/api/livepeer/playback/${encodeURIComponent(resolveId)}`, { cache: "no-store" })
-    .then((r) => r.json())
+  const info = await fetchProtectedPlayback(video.playbackId, "vod")
     .catch(() => ({ state: "processing" }));
 
   if (info?.state !== "ready") return info?.state === "not_found" ? "not_found" : "processing";

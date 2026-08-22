@@ -79,11 +79,10 @@ export function LiveWatch({
     new Map(availableFeaturedItems.map((item) => [item.product.id, item.product])).values(),
   );
   const mobileShopVisible = liveShopProducts.length > 0 && !locked && !ended;
-  const livePlaybackId = liveStream.livepeerPlaybackId ?? liveStream.playbackId;
   const showLivePlayer = shouldMountLivePlayback({
     isActive: liveStream.isActive,
     locked,
-    playbackId: livePlaybackId,
+    playbackId: liveStream.playbackId,
   });
 
   // Real concurrent viewers via presence (this viewer is tracked while not gated out).
@@ -272,7 +271,7 @@ export function LiveWatch({
         </div>
 
         {showLivePlayer ? (
-          <Player playbackId={livePlaybackId} mode="live" autoPlay className="absolute inset-0 z-0 size-full">
+          <Player playbackId={liveStream.playbackId} mode="live" autoPlay className="absolute inset-0 z-0 size-full">
             <div className="absolute inset-0 grid place-items-center">
               <span className="grid size-16 place-items-center rounded-full border border-white/25 bg-white/[0.14]">
                 <Play className="ml-1 size-6 fill-white text-white" />

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { Loader2, Radio, VideoOff } from "lucide-react";
 import type { PlaybackInfo, PlaybackSrc } from "@/lib/livepeer/playback";
+import { fetchProtectedPlayback } from "@/lib/livepeer/playback-client";
 
 // The heavy @livepeer/react render is loaded only when there's a source to play,
 // so OFFLINE channels / unresolved VODs never carry the player kit (~300 kB).
@@ -79,7 +80,7 @@ export function Player({
     const tick = async () => {
       let info: PlaybackInfo;
       try {
-        info = await fetch(`/api/livepeer/playback/${encodeURIComponent(playbackId)}?mode=${mode}`, { cache: "no-store" }).then((r) => r.json());
+        info = await fetchProtectedPlayback(playbackId, mode);
       } catch {
         info = { state: "processing" };
       }

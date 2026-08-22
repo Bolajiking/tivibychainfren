@@ -105,7 +105,7 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
             </button>
           </>
         ) : (
-          <Player playbackId={video.livepeerPlaybackId ?? video.playbackId} mode="vod" className="absolute inset-0 size-full">
+          <Player playbackId={video.playbackId} mode="vod" className="absolute inset-0 size-full">
             <button onClick={() => toast("Playing…")} className="absolute inset-0 flex flex-col items-center justify-center gap-3">
               <span className="flex size-[72px] items-center justify-center rounded-full border border-white/25 bg-white/[0.14] backdrop-blur"><Play className="ml-1 size-7 fill-white text-white" /></span>
             </button>
