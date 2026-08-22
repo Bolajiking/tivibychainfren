@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { MOCK_MODE } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
-import { PUBLIC_PRODUCT_COLUMNS, rowToProduct } from "@/lib/db/map";
+import { rowToProduct, type ProductRow } from "@/lib/db/map";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { creatorProductToRow, parseCreatorProductInput } from "@/lib/creator-products";
 import { asRecord } from "@/lib/input-normalizers";
@@ -62,15 +62,18 @@ export async function POST(req: Request) {
   }
 
   const row = creatorProductToRow(parsed.value, `prod-${randomUUID()}`);
-  const { data, error } = await db.from("products").insert(row).select(PUBLIC_PRODUCT_COLUMNS).single();
+  const { data, error } = await db.rpc("write_creator_product_with_resource", {
+    p_mode: "create",
+    p_creator_id: owner.walletAddress,
+    p_product_id: row.id,
+    p_product: row,
+    p_resource_action: privateResource ? "set" : "preserve",
+    p_resource_kind: privateResource?.resource_kind ?? null,
+    p_resource_reference: privateResource?.resource_reference ?? null,
+  });
   if (error) return NextResponse.json({ ok: false, error: "product_write_failed" }, { status: 500 });
 
-  if (privateResource) {
-    const { error: resourceError } = await db.from("product_private_resources").upsert({ product_id: data.id, ...privateResource });
-    if (resourceError) return NextResponse.json({ ok: false, error: "product_resource_write_failed" }, { status: 500 });
-  }
-
-  return NextResponse.json({ ok: true, product: rowToProduct(data) });
+  return NextResponse.json({ ok: true, product: rowToProduct(data as ProductRow) });
 }
 
 function mockProduct(row: ReturnType<typeof creatorProductToRow>) {

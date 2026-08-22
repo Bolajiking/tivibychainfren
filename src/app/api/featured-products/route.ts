@@ -61,7 +61,7 @@ export async function POST(req: Request) {
   const { data, error } = await db
     .from("featured_products")
     .upsert(buildFeaturedProductRow({ creatorId: owner.walletAddress, playbackId, productId }), { onConflict: "playback_id,product_id" })
-    .select("*")
+    .select("playback_id,product_id,creator_id,sort_order,is_highlighted")
     .single();
 
   if (error) return NextResponse.json({ ok: false, error: "feature_write_failed" }, { status: 500 });

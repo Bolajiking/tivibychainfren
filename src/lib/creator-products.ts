@@ -76,8 +76,10 @@ export function parseCreatorProductInput(
   const productType = record.productType !== undefined || record.product_type !== undefined
     ? productTypeFrom(record)
     : productTypeForFulfillmentKind(fulfillmentKind);
+  if (!isFulfillmentCompatible(productType, fulfillmentKind)) return { ok: false, error: "fulfillment_kind_mismatch" };
   const inventory = normalizeInventory(record.inventory);
-  if (fulfillmentKind === "physical" && inventory === null) return { ok: false, error: "physical_inventory_required" };
+  const effectiveValidation = validateEffectiveProductFulfillment({ product_type: productType, fulfillment_kind: fulfillmentKind, inventory });
+  if (!effectiveValidation.ok) return effectiveValidation;
   const resource = parseResourceIntent(record.resource);
   if (record.resource !== undefined && !resource) return { ok: false, error: "bad_resource_reference" };
   const description = trimBounded(record.description, 240);
@@ -171,7 +173,9 @@ export function parseCreatorProductEditInput(input: unknown): EditParseResult {
     if (record.productType === undefined && record.product_type === undefined) patch.product_type = productTypeForFulfillmentKind(record.fulfillmentKind);
   }
   if (record.allowRepeatPurchase !== undefined) patch.allow_repeat_purchase = Boolean(record.allowRepeatPurchase);
-  if (record.resource !== undefined) {
+  if (record.resource === null) {
+    patch.resource = null;
+  } else if (record.resource !== undefined) {
     const resource = parseResourceIntent(record.resource);
     if (!resource) return { ok: false, error: "bad_resource_reference" };
     patch.resource = resource;
@@ -188,6 +192,18 @@ export function parseCreatorProductEditInput(input: unknown): EditParseResult {
 
   if (Object.keys(patch).length === 0) return { ok: false, error: "empty_patch" };
   return { ok: true, value: patch };
+}
+
+export function validateEffectiveProductFulfillment(
+  product: Pick<CreatorProductEditRow, "product_type" | "fulfillment_kind" | "inventory">,
+): ValidationResult<void> {
+  const productType = product.product_type;
+  const fulfillmentKind = product.fulfillment_kind ?? (productType ? fulfillmentKindForProductType(productType) : undefined);
+  if (productType && fulfillmentKind && !isFulfillmentCompatible(productType, fulfillmentKind)) {
+    return { ok: false, error: "fulfillment_kind_mismatch" };
+  }
+  if (fulfillmentKind === "physical" && product.inventory === null) return { ok: false, error: "physical_inventory_required" };
+  return { ok: true, value: undefined };
 }
 
 export function buildFeaturedProductRow({
@@ -233,6 +249,10 @@ function productTypeFrom(record: Record<string, unknown>): ProductType {
 
 function fulfillmentKindForProductType(productType: ProductType): FulfilmentKind {
   return productType === "physical" || productType === "merch" ? "physical" : "digital";
+}
+
+function isFulfillmentCompatible(productType: ProductType, kind: FulfilmentKind): boolean {
+  return fulfillmentKindForProductType(productType) === "physical" ? kind === "physical" : kind !== "physical";
 }
 
 function productTypeForFulfillmentKind(kind: FulfilmentKind): ProductType {

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 
 const migration = new URL("../supabase/migrations/0020_unified_commerce.sql", import.meta.url);
+const atomicWritesMigration = new URL("../supabase/migrations/0021_atomic_creator_product_writes.sql", import.meta.url);
 
 test("unified commerce migration has the required transaction and privacy boundaries", async () => {
   const sql = await readFile(migration, "utf8");
@@ -86,4 +87,16 @@ test("unknown products receive a durable transaction outcome before returning", 
   assert.ok(ledgerInsert < productLookup, "the hash is claimed before an unknown-product outcome");
   assert.ok(productLookup < unknownProductReturn, "the claimed hash is finalized as product changed");
   assert.match(sql, /on conflict \(tx_hash\) do nothing returning \* into v_existing;[\s\S]*return jsonb_build_object\('outcome', v_existing\.commerce_outcome/i);
+});
+
+test("creator product and protected-resource writes are one service-role transaction", async () => {
+  const sql = await readFile(atomicWritesMigration, "utf8");
+  assert.match(sql, /create or replace function write_creator_product_with_resource/i);
+  assert.match(sql, /returns products[\s\S]*security definer/i);
+  assert.match(sql, /insert into products[\s\S]*returning \* into v_product/i);
+  assert.match(sql, /update products p set[\s\S]*returning \* into v_product/i);
+  assert.match(sql, /insert into product_private_resources[\s\S]*on conflict \(product_id\) do update/i);
+  assert.match(sql, /delete from product_private_resources where product_id = v_product\.id/i);
+  assert.match(sql, /revoke all on function write_creator_product_with_resource[\s\S]*from public, anon, authenticated/i);
+  assert.match(sql, /grant execute on function write_creator_product_with_resource[\s\S]*to service_role/i);
 });

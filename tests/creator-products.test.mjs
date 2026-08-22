@@ -91,3 +91,26 @@ test("creator product parser defaults to no repeat purchases and rejects settlem
     { ok: false, error: "bad_price" },
   );
 });
+
+test("product type and fulfillment kind cannot contradict each other", () => {
+  const context = { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" };
+  assert.deepEqual(
+    p.parseCreatorProductInput({ name: "Hoodie", price: 12, inventory: 1, productType: "merch", fulfillmentKind: "digital" }, context),
+    { ok: false, error: "fulfillment_kind_mismatch" },
+  );
+  assert.deepEqual(
+    p.parseCreatorProductInput({ name: "Download", price: 12, productType: "digital", fulfillmentKind: "physical", inventory: 1 }, context),
+    { ok: false, error: "fulfillment_kind_mismatch" },
+  );
+});
+
+test("effective product validation prevents PATCH from making physical inventory unlimited", () => {
+  assert.deepEqual(
+    p.validateEffectiveProductFulfillment({ product_type: "merch", fulfillment_kind: "physical", inventory: null }),
+    { ok: false, error: "physical_inventory_required" },
+  );
+  assert.deepEqual(
+    p.validateEffectiveProductFulfillment({ product_type: "digital", fulfillment_kind: "digital", inventory: null }),
+    { ok: true, value: undefined },
+  );
+});

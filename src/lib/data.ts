@@ -3,8 +3,9 @@
  * When Supabase env is set it reads real tables; otherwise it falls back to the
  * in-memory seed (mock mode). Call sites never change — the seam lives here.
  */
+import "server-only";
 import * as seed from "@/lib/mock/seed";
-import { getSupabase } from "@/lib/db/client";
+import { getSupabase, supabaseAdmin } from "@/lib/db/client";
 import {
   rowToCreator, rowToStream, rowToVideo, rowToProduct, rowToFeatured,
   rowToChat, rowToVodComment,
@@ -192,7 +193,9 @@ export async function getFeaturedProducts(playbackId: string): Promise<FeaturedP
  * public product reads must use the explicit safe-column queries above.
  */
 export async function getProductPrivateResourceForSettlement(productId: string) {
-  const db = getSupabase();
+  // This table revokes anon/authenticated reads. Settlement is the only caller
+  // and runs on the server with the service-role client.
+  const db = supabaseAdmin();
   if (!db || !productId) return null;
   const { data } = await db.from("product_private_resources")
     .select("product_id,resource_kind,resource_reference,updated_at")
