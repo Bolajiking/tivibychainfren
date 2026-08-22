@@ -4,8 +4,11 @@ import { verifyUsdcTransfer } from "@/lib/payments/verify";
 import { MOCK_MODE } from "@/lib/config";
 import { normalizeAddress, isEvmAddress, matchesAny } from "@/lib/access";
 import { requirePrivyUser, PrivyAuthError } from "@/lib/auth/server";
+import { resolveOwner } from "@/lib/auth/owner";
 import { asRecord, isViewMode } from "@/lib/input-normalizers";
 import type { MoneyMoment, NotificationType, ViewMode } from "@/lib/types";
+import { settleMockCommercePayment } from "@/lib/commerce-mock";
+import type { CommerceSettlementOutcome } from "@/lib/commerce";
 
 interface SettlePaymentBody {
   moment?: unknown;
@@ -15,6 +18,7 @@ interface SettlePaymentBody {
   amountUsd?: unknown;
   resource?: unknown;
   product?: unknown;
+  checkoutSessionId?: unknown;
   message?: unknown;
   sender?: unknown;
 }
@@ -42,9 +46,6 @@ interface SettleProductBody {
  *         message?, sender? }
  */
 export async function POST(req: Request) {
-  const db = supabaseAdmin();
-  if (!db) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
-
   let body: SettlePaymentBody;
   try { body = settlePaymentBody(await req.json()); } catch { return bad("invalid_json"); }
 
@@ -59,6 +60,14 @@ export async function POST(req: Request) {
   if (!moment) return bad("missing_moment");
   if (!isMoneyMoment(moment)) return bad("unknown_moment");
 
+  // Buys use a separate trust boundary. The browser identifies only the
+  // product and optional checkout session; price, destination, and revision
+  // are read from the server row immediately before transfer verification.
+  if (moment === "buy") return settleBuy(req, body, txHash, product);
+
+  const db = supabaseAdmin();
+  if (!db) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
+
   // `fund` is an on-ramp top-up: no recipient/access write, nothing to verify.
   if (moment === "fund") return NextResponse.json({ ok: true });
 
@@ -67,15 +76,9 @@ export async function POST(req: Request) {
   if (!Number.isFinite(amountUsd) || !(amountUsd > 0)) return bad("bad_amount");
   if (moment === "unlock" && !isSettleResource(resource)) return bad("bad_resource");
   if (moment === "tip" && hasResourcePayload(body.resource) && !isSettleResource(resource)) return bad("bad_resource");
-  if (moment === "buy" && !isSettleProduct(product)) return bad("bad_product");
-  if (moment === "buy" && isSettleProduct(product)) {
-    const availability = await productAvailability(db, product.id, payer, amountUsd);
-    if (!availability.ok) return NextResponse.json({ ok: false, error: availability.error }, { status: availability.status });
-  }
 
-  // Trust gate is only meaningful with a real backend (route is unreachable in
-  // pure mock mode — settlePayment short-circuits client-side). When a backend
-  // is wired we ALWAYS require auth + on-chain proof.
+  // This legacy money-moment path requires a configured backend and on-chain
+  // proof. Commerce buys above have their own server-derived settlement path.
   if (!MOCK_MODE) {
     // 1. Authenticate the caller and bind the claimed payer to a wallet they
     //    actually control. Without this, anyone could claim access for any wallet.
@@ -176,24 +179,6 @@ export async function POST(req: Request) {
         }
         break;
       }
-      case "buy": {
-        const p = isSettleProduct(product) ? product : null;
-        if (!p) return bad("bad_product");
-        assertDbResult(
-          await db.from("orders").insert({
-            product_id: p.id, buyer_address: payer, seller_address: recipient,
-            amount: amountUsd, tx_hash: txHash, status: "completed",
-            product_snapshot: { name: optionalString(p.name) ?? "", price: amountUsd, imageColor: optionalString(p.imageColor) ?? "#2b2b2b" },
-          }),
-          "order_write_failed",
-        );
-        assertDbResult(
-          await db.rpc("decrement_inventory", { p_product_id: p.id }),
-          "inventory_update_failed",
-        );
-        await notify(db, recipient, "order", "New order", `${short(payer)} bought ${optionalString(p.name) ?? "a product"}`, payer, txHash, amountUsd);
-        break;
-      }
       default:
         return bad("unknown_moment");
     }
@@ -212,6 +197,109 @@ export async function POST(req: Request) {
 }
 
 function bad(error: string, status = 400) { return NextResponse.json({ ok: false, error }, { status }); }
+
+async function settleBuy(req: Request, body: SettlePaymentBody, txHash: string, product: SettleProductBody) {
+  if (!isSettleProduct(product)) return bad("bad_product");
+  const checkoutSessionId = optionalString(body.checkoutSessionId);
+
+  let owner;
+  try {
+    // resolveOwner accepts the established mock wallet header/body shape while
+    // preserving Privy ownership checks in configured environments.
+    owner = await resolveOwner(req, body);
+  } catch (error) {
+    const status = error instanceof PrivyAuthError ? error.status : 401;
+    return NextResponse.json({ ok: false, error: "unauthorized" }, { status });
+  }
+  const payer = normalizeAddress(owner.walletAddress);
+  const claimedPayer = optionalString(body.payer);
+  if (claimedPayer && !matchesAny(owner.walletAddresses, claimedPayer)) return bad("payer_not_owned", 403);
+  if (!isEvmAddress(payer)) return bad("bad_payer");
+
+  if (MOCK_MODE) {
+    const result = settleMockCommercePayment({ txHash, payer, productId: product.id, checkoutSessionId });
+    return commerceResponse(result);
+  }
+
+  const db = supabaseAdmin();
+  if (!db) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
+
+  // This select is intentionally server-side and contains the immutable offer
+  // facts used for both chain verification and the locked settlement RPC.
+  const offer = await db.from("products")
+    .select("id,offer_revision,price_usdc_units,creator_destination")
+    .eq("id", product.id)
+    .maybeSingle();
+  if (offer.error || !offer.data) return commerceResponse({ outcome: "price_or_product_changed" });
+  const destination = normalizeAddress(String(offer.data.creator_destination ?? ""));
+  const revision = Number(offer.data.offer_revision);
+  const units = Number(offer.data.price_usdc_units);
+  if (!isEvmAddress(destination) || !Number.isSafeInteger(revision) || !Number.isSafeInteger(units) || units < 0) {
+    return commerceResponse({ outcome: "price_or_product_changed" });
+  }
+
+  const verified = await verifyUsdcTransfer({
+    txHash,
+    expectedSender: payer,
+    expectedRecipient: destination,
+    expectedAmountUsd: units / 1_000_000,
+  });
+  if (!verified) {
+    await deletePendingDeliveryForBuyer(db, product.id, payer, checkoutSessionId);
+    return NextResponse.json({ ok: false, error: "tx_unverified" }, { status: 402 });
+  }
+
+  const rpc = await db.rpc("settle_commerce_payment", {
+    p_tx_hash: txHash,
+    p_payer: payer,
+    p_product_id: product.id,
+    p_expected_offer_revision: revision,
+    p_expected_creator_destination: destination,
+    p_expected_price_usdc_units: units,
+    p_checkout_session_id: checkoutSessionId ?? null,
+  });
+  if (rpc.error) return NextResponse.json({ ok: false, error: "settle_failed" }, { status: 500 });
+  return commerceResponse(readCommerceRpcResult(rpc.data, txHash));
+}
+
+function commerceResponse(result: { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string }) {
+  const ok = result.outcome === "settled";
+  return NextResponse.json({
+    ok,
+    outcome: result.outcome,
+    ...(result.orderId ? { orderId: result.orderId } : {}),
+    ...(result.receiptRef ? { receiptRef: result.receiptRef } : {}),
+    ...(!ok ? { error: result.outcome } : {}),
+  }, { status: ok ? 200 : 409 });
+}
+
+function readCommerceRpcResult(value: unknown, receiptRef: string): { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string } {
+  const record = Array.isArray(value) ? value[0] : value;
+  const candidate = asRecord(record).outcome;
+  const outcome = isCommerceOutcome(candidate) ? candidate : "price_or_product_changed";
+  const orderId = optionalString(asRecord(record).order_id);
+  return outcome === "settled" ? { outcome, ...(orderId ? { orderId } : {}), receiptRef } : { outcome };
+}
+
+function isCommerceOutcome(value: unknown): value is CommerceSettlementOutcome {
+  return value === "settled" || value === "duplicate_purchase" || value === "oversold"
+    || value === "checkout_expired" || value === "delivery_required" || value === "price_or_product_changed";
+}
+
+async function deletePendingDeliveryForBuyer(
+  db: NonNullable<ReturnType<typeof supabaseAdmin>>,
+  productId: string,
+  payer: string,
+  checkoutSessionId?: string,
+) {
+  if (!checkoutSessionId) return;
+  const session = await db.from("commerce_checkout_sessions").select("id")
+    .eq("id", checkoutSessionId).eq("product_id", productId).eq("buyer_address", payer).maybeSingle();
+  if (!session.data?.id) return;
+  const deleted = await db.from("order_delivery_envelopes").delete().eq("checkout_session_id", session.data.id).is("order_id", null);
+  if (deleted.error) console.error("[payments/settle] pending delivery cleanup failed:", deleted.error);
+}
+
 function thirtyDays() { return new Date(Date.now() + 30 * 864e5).toISOString(); }
 function short(a: string) { return `${a.slice(0, 6)}…${a.slice(-4)}`; }
 function isMoneyMoment(value: unknown): value is MoneyMoment {
@@ -257,37 +345,6 @@ function resourceId(resource: SettleResourceBody, product: SettleProductBody): s
   if (isNonEmptyString(resource.playbackId)) return resource.playbackId;
   if (isNonEmptyString(product.id)) return product.id;
   return null;
-}
-
-async function productAvailability(
-  db: NonNullable<ReturnType<typeof supabaseAdmin>>,
-  productId: string,
-  payer: string,
-  amountUsd: number,
-): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
-  const product = await db.from("products").select("creator_id,status,inventory,price,subs_only").eq("id", productId).maybeSingle();
-  if (product.error || !product.data) return { ok: false, error: "bad_product", status: 400 };
-  if (product.data.status !== "active" || Number(product.data.inventory ?? 0) <= 0) {
-    return { ok: false, error: "product_unavailable", status: 409 };
-  }
-  if (amountUsd + 1e-9 < Number(product.data.price ?? 0)) {
-    return { ok: false, error: "bad_amount", status: 400 };
-  }
-  if (product.data.subs_only) {
-    const subs = await db.from("subscriptions")
-      .select("expires_at")
-      .eq("creator_id", product.data.creator_id)
-      .eq("subscriber_address", payer)
-      .eq("view_mode", "monthly")
-      .limit(100);
-    const hasActiveSubscription = (subs.data ?? []).some((sub) =>
-      !sub.expires_at || new Date(String(sub.expires_at)).getTime() > Date.now(),
-    );
-    if (!hasActiveSubscription) {
-      return { ok: false, error: "subscription_required", status: 403 };
-    }
-  }
-  return { ok: true };
 }
 
 async function notify(

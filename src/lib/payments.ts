@@ -2,6 +2,7 @@ import { encodeFunctionData, erc20Abi, isAddress, parseUnits } from "viem";
 import { config, MOCK_MODE } from "@/lib/config";
 import { getSendTx, getAccessToken } from "@/lib/auth/privy-bridge";
 import type { MoneyMoment } from "@/lib/types";
+import { settlementRequest, settlementResponse, type SettlementRequestArgs, type SettlementResponse } from "@/lib/payment-settlement";
 
 /**
  * The single ERC-20-transfer primitive. Every money moment funnels through it.
@@ -60,29 +61,21 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
 }
 
 /** Payload the server settle route needs to grant access / record the order. */
-interface SettleArgs {
-  moment: MoneyMoment;
-  txHash: string;
-  payer: string;
-  recipient: string;
-  amountUsd: number;
-  resource?: { kind: "stream" | "video"; playbackId: string; viewMode?: string };
-  product?: { id: string; name: string; imageColor?: string };
-  message?: string;
-  sender?: string;
-}
-
-export type SettlePaymentResult = { ok: true } | { ok: false; error: string };
+type SettleArgs = SettlementRequestArgs;
+export type SettlePaymentResult = SettlementResponse;
 
 /**
  * Server-side trust gate. POSTs the txHash to /api/payments/settle, which
  * verifies the transfer on-chain (reads the Base receipt) before writing DB
- * state. In pure mock mode there's no backend → optimistic success.
+ * state. Buy settlements always use the route, including mock mode, so mock
+ * behavior has the same durable outcome contract as production.
  * Returns ok when access/record is confirmed; otherwise preserves the server's
  * reason so the UI can show the right recovery path.
  */
 export async function settlePayment(args: SettleArgs): Promise<SettlePaymentResult> {
-  if (MOCK_MODE) return { ok: true };
+  // Tip/unlock/subscribe retain their established mock behavior. Commerce buys
+  // deliberately do not short-circuit: they exercise the checkout/settle route.
+  if (MOCK_MODE && args.moment !== "buy") return { ok: true };
   try {
     const token = await getAccessToken();
     const res = await fetch("/api/payments/settle", {
@@ -91,24 +84,13 @@ export async function settlePayment(args: SettleArgs): Promise<SettlePaymentResu
         "content-type": "application/json",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify(args),
+      body: JSON.stringify(settlementRequest(args)),
     });
     const json: unknown = await res.json().catch(() => ({ ok: false }));
-    if (res.ok && isOkResponse(json)) return { ok: true };
-    return { ok: false, error: errorFromResponse(json) ?? "settle_failed" };
+    return settlementResponse(json);
   } catch {
     return { ok: false, error: "settle_unreachable" };
   }
-}
-
-function isOkResponse(value: unknown): value is { ok: true } {
-  return typeof value === "object" && value !== null && "ok" in value && (value as { ok?: unknown }).ok === true;
-}
-
-function errorFromResponse(value: unknown): string | null {
-  if (typeof value !== "object" || value === null || !("error" in value)) return null;
-  const error = (value as { error?: unknown }).error;
-  return typeof error === "string" && error ? error : null;
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));

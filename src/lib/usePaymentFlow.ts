@@ -16,6 +16,8 @@ interface RunArgs {
   resource?: { kind: "stream" | "video"; playbackId: string; viewMode?: string };
   /** product being bought */
   product?: { id: string; name: string; imageColor?: string };
+  /** server-issued checkout session; only used for physical settlement */
+  checkoutSessionId?: string;
   /** optional tip message + display handle */
   message?: string;
   sender?: string;
@@ -35,7 +37,7 @@ export function usePaymentFlow() {
   }, []);
 
   const run = useCallback(
-    async ({ moment, amountUsd, recipient, unlockKeys = [], resource, product, message, sender, recipientName }: RunArgs): Promise<string | null> => {
+    async ({ moment, amountUsd, recipient, unlockKeys = [], resource, product, checkoutSessionId, message, sender, recipientName }: RunArgs): Promise<string | null> => {
       setError(null);
       const activeUser = useSession.getState().user ?? user;
       if (!activeUser) {
@@ -64,7 +66,7 @@ export function usePaymentFlow() {
         // grants access / records the order. Mock mode short-circuits to true.
         const settled = await settlePayment({
           moment, txHash, payer: activeUser.walletAddress, recipient, amountUsd,
-          resource, product, message, sender,
+          resource, product, checkoutSessionId, message, sender,
         });
         if (!settled.ok) throw new Error(settled.error);
 
@@ -122,6 +124,16 @@ function paymentErrorMessage(code: string): string {
       return "This product is missing checkout details. Refresh and try again.";
     case "product_unavailable":
       return "This item is no longer available.";
+    case "duplicate_purchase":
+      return "You already purchased this item.";
+    case "oversold":
+      return "This item just sold out.";
+    case "checkout_expired":
+      return "Your checkout expired. Start again to reserve a new checkout.";
+    case "delivery_required":
+      return "Add delivery details before completing this purchase.";
+    case "price_or_product_changed":
+      return "This offer changed. Refresh and try again.";
     case "subscription_required":
       return "Subscribe to this channel before buying this drop.";
     case "server_unconfigured":

@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { loadTsModule } from "./helpers/load-ts-module.mjs";
 
 const commerce = await loadTsModule(new URL("../src/lib/commerce.ts", import.meta.url));
+const commerceMock = await loadTsModule(new URL("../src/lib/commerce-mock.ts", import.meta.url));
+const settlementAdapter = await loadTsModule(new URL("../src/lib/payment-settlement.ts", import.meta.url));
 
 test("physical delivery requires finite inventory", () => {
   assert.deepEqual(commerce.validateFulfilmentInventory({ kind: "physical", inventory: 1 }), {
@@ -53,6 +55,28 @@ test("commerce outcome mapping exposes terminal purchase outcomes", () => {
 test("concurrent final-stock settlements have one settled outcome and one oversold outcome", () => {
   const outcomes = ["settled", "oversold"].map(commerce.resolveCommerceSettlementOutcome);
   assert.deepEqual(outcomes, [{ kind: "paid" }, { kind: "oversold" }]);
+});
+
+test("mock commerce settlement returns durable typed terminal outcomes", () => {
+  const buyer = "0x1111111111111111111111111111111111111111";
+  assert.equal(commerceMock.settleMockCommercePayment({ txHash: "0xsuccess", payer: buyer, productId: "digital" }).outcome, "settled");
+  assert.equal(commerceMock.settleMockCommercePayment({ txHash: "0xduplicate", payer: buyer, productId: "duplicate" }).outcome, "duplicate_purchase");
+  assert.equal(commerceMock.settleMockCommercePayment({ txHash: "0xoversold", payer: buyer, productId: "oversold" }).outcome, "oversold");
+  assert.equal(commerceMock.settleMockCommercePayment({ txHash: "0xexpired", payer: buyer, productId: "physical", checkoutSessionId: "expired" }).outcome, "checkout_expired");
+});
+
+test("buy settlement adapter sends only identity and product id, then preserves typed failures", async () => {
+  const request = settlementAdapter.settlementRequest({
+      moment: "buy", txHash: "0xtx", payer: "0x1111111111111111111111111111111111111111",
+      recipient: "0x2222222222222222222222222222222222222222", amountUsd: 1,
+      product: { id: "prod-1", name: "tampered", imageColor: "#fff" },
+  });
+  assert.deepEqual(request, {
+    moment: "buy", txHash: "0xtx", payer: "0x1111111111111111111111111111111111111111", product: { id: "prod-1" },
+  });
+  assert.deepEqual(settlementAdapter.settlementResponse({ ok: false, outcome: "oversold", error: "oversold" }), {
+    ok: false, error: "oversold", outcome: "oversold",
+  });
 });
 
 test("physical fulfilment status transitions allow only the defined lifecycle", () => {
