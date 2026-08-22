@@ -1,13 +1,11 @@
-export interface CommerceProductForPayment {
-  id: string;
+export interface CommerceOfferForPayment {
   fulfillmentKind?: string;
-  productType?: string;
 }
 
-export function requiresCheckoutSession(product?: CommerceProductForPayment): boolean {
-  return product?.fulfillmentKind === "physical" || product?.productType === "physical" || product?.productType === "merch";
+export function requiresCheckoutSession(offer?: CommerceOfferForPayment): boolean {
+  return offer?.fulfillmentKind === "physical";
 }
 
-export function validateCommerceCheckout(product?: CommerceProductForPayment, checkoutSessionId?: string): "checkout_required" | null {
-  return requiresCheckoutSession(product) && !checkoutSessionId ? "checkout_required" : null;
+export function validateCommerceCheckout(offer?: CommerceOfferForPayment, checkoutSessionId?: string): "checkout_required" | null {
+  return requiresCheckoutSession(offer) && !checkoutSessionId ? "checkout_required" : null;
 }

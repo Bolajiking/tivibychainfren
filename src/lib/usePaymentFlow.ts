@@ -58,11 +58,13 @@ export function usePaymentFlow() {
         let paymentRecipient = recipient;
         let paymentAmount = amountUsd;
         if (moment === "buy") {
-          const checkoutError = validateCommerceCheckout(product, checkoutSessionId);
-          if (checkoutError) throw new Error(checkoutError);
           if (!product) throw new Error("bad_product");
-          const quote = await getCommerceQuote(product.id, activeUser.walletAddress);
+          const quote = await getCommerceQuote(product.id, activeUser.walletAddress, checkoutSessionId);
           if (!quote.ok) throw new Error(quote.error);
+          // Only the quote's server-derived fulfilment kind can decide whether
+          // payment is allowed. Product fields in the browser are display-only.
+          const checkoutError = validateCommerceCheckout(quote, checkoutSessionId);
+          if (checkoutError) throw new Error(checkoutError);
           if (activeUser.balanceUsd < quote.amountUsd) throw new Error("insufficient_balance");
           paymentRecipient = quote.destination;
           paymentAmount = quote.amountUsd;

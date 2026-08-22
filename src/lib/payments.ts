@@ -69,7 +69,7 @@ export type CommerceQuoteResult =
   | { ok: false; error: string };
 
 /** Fetches the narrowly-scoped, authenticated payment destination for a buy. */
-export async function getCommerceQuote(productId: string, walletAddress: string): Promise<CommerceQuoteResult> {
+export async function getCommerceQuote(productId: string, walletAddress: string, checkoutSessionId?: string): Promise<CommerceQuoteResult> {
   try {
     const token = await getAccessToken();
     const res = await fetch("/api/payments/quote", {
@@ -79,7 +79,7 @@ export async function getCommerceQuote(productId: string, walletAddress: string)
         ...(MOCK_MODE ? { "x-tvinbio-wallet": walletAddress.toLowerCase() } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ productId, ...(MOCK_MODE ? { walletAddress } : {}) }),
+      body: JSON.stringify({ productId, ...(checkoutSessionId ? { checkoutSessionId } : {}), ...(MOCK_MODE ? { walletAddress } : {}) }),
     });
     const json = await res.json().catch(() => null) as Record<string, unknown> | null;
     if (res.ok && json?.ok === true && typeof json.destination === "string" && typeof json.amountUsd === "number"

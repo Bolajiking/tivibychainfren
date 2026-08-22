@@ -32,7 +32,7 @@ export function settleMockCommercePayment(input: MockCommerceSettlementInput): M
   if (!productId || productId === "missing") outcome = "price_or_product_changed";
   else if (productId === "oversold") outcome = "oversold";
   else if (input.checkoutSessionId === "expired") outcome = "checkout_expired";
-  else if (productId === "physical" && !input.checkoutSessionId) outcome = "checkout_expired";
+  else if (productId === "physical" && input.checkoutSessionId !== mockCheckoutSessionId(input.payer, productId)) outcome = "checkout_expired";
   else if (productId === "duplicate" || purchases.has(buyerProduct)) outcome = "duplicate_purchase";
   else outcome = "settled";
 
@@ -42,6 +42,10 @@ export function settleMockCommercePayment(input: MockCommerceSettlementInput): M
   if (outcome === "settled") purchases.add(buyerProduct);
   byTransaction.set(input.txHash, result);
   return result;
+}
+
+function mockCheckoutSessionId(payer: string, productId: string) {
+  return `mock-checkout:${payer.toLowerCase()}:${productId}`;
 }
 
 /** Test-only reset; the route never exposes or mutates mock buyer/creator data. */

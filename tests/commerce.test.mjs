@@ -87,6 +87,15 @@ test("physical purchases require checkout before a wallet transfer can be prepar
   assert.equal(commercePayment.validateCommerceCheckout({ id: "p", fulfillmentKind: "digital" }), null);
 });
 
+test("a client claiming digital cannot bypass a physical server quote before transfer", async () => {
+  const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
+  const quoteIndex = flow.indexOf("getCommerceQuote(product.id, activeUser.walletAddress, checkoutSessionId)");
+  const gateIndex = flow.indexOf("validateCommerceCheckout(quote, checkoutSessionId)");
+  const sendIndex = flow.indexOf("sendUsdcPayment({");
+  assert.ok(quoteIndex >= 0 && gateIndex > quoteIndex && sendIndex > gateIndex);
+  assert.doesNotMatch(flow.slice(0, sendIndex), /validateCommerceCheckout\(product/);
+});
+
 test("mock settlement requests carry the supported wallet identity header", async () => {
   const source = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
   assert.match(source, /x-tvinbio-wallet/);

@@ -14,15 +14,20 @@ export async function POST(req: Request) {
   try { owner = await resolveOwner(req, body); } catch (error) { return authError(error); }
   void owner; // Authentication prevents this route from becoming a public offer feed.
   const productId = String(asRecord(body).productId ?? "").trim();
+  const checkoutSessionId = String(asRecord(body).checkoutSessionId ?? "").trim() || undefined;
   if (!productId) return bad("bad_product");
 
   if (MOCK_MODE) {
     const product = products.find((item) => item.id === productId);
     if (!product) return bad("bad_product");
+    const fulfillmentKind = product.productType === "merch" || product.productType === "physical" ? "physical" : "digital";
+    if (fulfillmentKind === "physical" && checkoutSessionId !== mockCheckoutSessionId(owner.walletAddress, productId)) {
+      return bad("checkout_required");
+    }
     return quote({
       destination: product.creatorId,
       amountUsd: product.price,
-      fulfillmentKind: product.productType === "merch" || product.productType === "physical" ? "physical" : "digital",
+      fulfillmentKind,
       offerRevision: 1,
     });
   }
@@ -34,10 +39,21 @@ export async function POST(req: Request) {
   const units = Number(result.data.price_usdc_units);
   const revision = Number(result.data.offer_revision);
   if (!isEvmAddress(destination) || !Number.isSafeInteger(units) || units < 0 || !Number.isSafeInteger(revision)) return bad("bad_product");
-  return quote({ destination, amountUsd: units / 1_000_000, fulfillmentKind: String(result.data.fulfillment_kind), offerRevision: revision });
+  const fulfillmentKind = String(result.data.fulfillment_kind);
+  if (fulfillmentKind === "physical") {
+    if (!checkoutSessionId) return bad("checkout_required");
+    const checkout = await db.from("commerce_checkout_sessions").select("id")
+      .eq("id", checkoutSessionId).eq("product_id", productId).eq("buyer_address", normalizeAddress(owner.walletAddress))
+      .is("consumed_at", null).gt("expires_at", new Date().toISOString()).maybeSingle();
+    if (checkout.error || !checkout.data) return bad("checkout_required");
+  }
+  return quote({ destination, amountUsd: units / 1_000_000, fulfillmentKind, offerRevision: revision });
 }
 
 function quote(value: { destination: string; amountUsd: number; fulfillmentKind: string; offerRevision: number }) {
   return NextResponse.json({ ok: true, ...value });
 }
 function bad(error: string) { return NextResponse.json({ ok: false, error }, { status: 400 }); }
+function mockCheckoutSessionId(walletAddress: string, productId: string) {
+  return `mock-checkout:${walletAddress.toLowerCase()}:${productId}`;
+}
