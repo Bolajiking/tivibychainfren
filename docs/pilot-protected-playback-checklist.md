@@ -1,8 +1,8 @@
 # Protected playback pilot checklist
 
-- [ ] Configure `LIVEPEER_PLAYBACK_TOKEN_SECRET`, set every new stream and VOD asset to Livepeer `playbackPolicy: { type: "jwt" }`, and verify an unauthenticated direct `.m3u8` request is denied.
+- [ ] Configure provider-issued base64 `LIVEPEER_PLAYBACK_PRIVATE_KEY` and `LIVEPEER_PLAYBACK_PUBLIC_KEY`, plus `LIVEPEER_PLAYBACK_ISSUER`; set every new stream and VOD asset to Livepeer `playbackPolicy: { type: "jwt" }`, and verify an unauthenticated direct `.m3u8` request is denied.
 - [ ] Migrate existing Livepeer resources to JWT playback policy before enabling the server token route; retain public playback only for an explicitly approved rollback window.
-- [ ] Rotate the signing secret with provider overlap: mint/verify with the new key, validate old tokens expire within five minutes, then retire the old key and repeat the direct-manifest denial check.
+- [ ] Rotate the provider signing key with overlap: register the new Livepeer public key first, deploy the matching server-only base64 private/public key pair and issuer, validate ES256 `pull` tokens, wait five minutes for old tokens to expire, then retire the prior provider key and repeat the direct-manifest denial check.
 - [ ] Test as the creator: signed in through Privy, the creator can play both their paid live stream and VOD.
 - [ ] Test as a buyer/member: an active subscription or one-time entitlement plays; an expired subscription, anonymous request, and unrelated signed-in account receive denial.
 - [ ] Run a mainnet purchase and confirm the resulting entitlement unlocks playback only after the payment is confirmed.

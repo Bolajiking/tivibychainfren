@@ -1,25 +1,30 @@
-import { createHmac } from "node:crypto";
+import { signAccessJwt } from "@livepeer/core/crypto";
 
 const TOKEN_TTL_SECONDS = 5 * 60;
 
 type PlaybackTokenInput = {
   playbackId: string;
   viewerId: string;
-  secret: string;
-  now?: number;
+  issuer: string;
+  privateKey: string;
+  publicKey: string;
 };
 
 /**
- * HS256 JWT accepted by Livepeer's `playbackPolicy: { type: "jwt" }`.
- * `sub` is the provider playback id, never TVinBio's public resource id.
+ * Mint Livepeer's ES256 pull-access JWT. The installed SDK emits the exact
+ * provider claim shape (`iss`, `pub`, `sub`, `action: pull`, `video: none`,
+ * `iat`, and `exp`) instead of accepting an arbitrary HMAC secret.
  */
-export function createPlaybackToken({ playbackId, viewerId, secret, now = Date.now() }: PlaybackTokenInput): string {
-  if (!playbackId || !viewerId || !secret) throw new Error("playback_token_unconfigured");
-  const iat = Math.floor(now / 1000);
-  const header = base64url({ alg: "HS256", typ: "JWT" });
-  const payload = base64url({ sub: playbackId, aud: "livepeer", viewer_id: viewerId, iat, exp: iat + TOKEN_TTL_SECONDS });
-  const signature = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
-  return `${header}.${payload}.${signature}`;
+export async function createPlaybackToken({ playbackId, viewerId, issuer, privateKey, publicKey }: PlaybackTokenInput): Promise<string> {
+  if (!playbackId || !viewerId || !issuer || !privateKey || !publicKey) throw new Error("playback_token_unconfigured");
+  return signAccessJwt({
+    playbackId,
+    issuer,
+    privateKey,
+    publicKey,
+    expiration: TOKEN_TTL_SECONDS,
+    custom: { viewer_id: viewerId },
+  });
 }
 
 export function playbackTokenExpiresAt(now = Date.now()): number {
@@ -29,8 +34,4 @@ export function playbackTokenExpiresAt(now = Date.now()): number {
 /** Provider creation payload for media that must reject direct manifests. */
 export function enforceJwtPlaybackPolicy(body: Record<string, unknown>): Record<string, unknown> {
   return { ...body, playbackPolicy: { type: "jwt" } };
-}
-
-function base64url(value: object): string {
-  return Buffer.from(JSON.stringify(value)).toString("base64url");
 }

@@ -37,14 +37,16 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   }
 
   const providerPlaybackId = resource.livepeerPlaybackId;
-  const signingSecret = process.env.LIVEPEER_PLAYBACK_TOKEN_SECRET ?? "";
-  if (!providerPlaybackId || !signingSecret) {
+  const issuer = process.env.LIVEPEER_PLAYBACK_ISSUER ?? "";
+  const privateKey = process.env.LIVEPEER_PLAYBACK_PRIVATE_KEY ?? "";
+  const publicKey = process.env.LIVEPEER_PLAYBACK_PUBLIC_KEY ?? "";
+  if (!providerPlaybackId || !issuer || !privateKey || !publicKey) {
     return NextResponse.json({ state: "processing" }, { status: 503, headers: noStore });
   }
 
   const info = await getPlaybackInfo(providerPlaybackId, { mode });
   if (info.state !== "ready") return NextResponse.json(info, { headers: noStore });
-  return NextResponse.json({ ...info, token: createPlaybackToken({ playbackId: providerPlaybackId, viewerId: viewer.userId, secret: signingSecret }), tokenExpiresAt: playbackTokenExpiresAt() }, { headers: noStore });
+  return NextResponse.json({ ...info, token: await createPlaybackToken({ playbackId: providerPlaybackId, viewerId: viewer.userId, issuer, privateKey, publicKey }), tokenExpiresAt: playbackTokenExpiresAt() }, { headers: noStore });
 }
 
 const noStore = { "cache-control": "no-store" };

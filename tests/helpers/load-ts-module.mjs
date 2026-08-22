@@ -47,6 +47,12 @@ async function compile(filename) {
 }
 
 async function resolveLocalSpecifier(specifier, fromFile) {
+  // The protected-playback token unit test exercises Livepeer's installed
+  // browser-safe signing implementation. Resolve this one self-contained ESM
+  // entry explicitly because data: URL modules have no package base URL.
+  if (specifier === "@livepeer/core/crypto") {
+    return resolve(projectRoot, "node_modules/@livepeer/core/dist/crypto/index.js");
+  }
   if (specifier.startsWith("@/")) {
     return firstExisting(resolve(projectRoot, "src", specifier.slice(2)));
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import { loadTsModule } from "./helpers/load-ts-module.mjs";
 
@@ -24,15 +25,27 @@ test("protected playback admits the owner and an active member", () => {
   assert.equal(access.hasProtectedPlaybackAccess({ resource, wallets: [buyer], subscriptions: [{ subscriberAddress: buyer, expiresAt: "2999-01-01T00:00:00.000Z" }] }), true);
 });
 
-test("Livepeer playback token is short-lived and bound to the mapped provider id", () => {
-  const token = tokens.createPlaybackToken({ playbackId: "provider-playback-1", viewerId: "privy-user-1", secret: "test-secret", now: 1_700_000_000_000 });
-  const [, encoded] = token.split(".");
+test("Livepeer playback token is an ES256 provider access JWT bound to the mapped provider id", async () => {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const token = await tokens.createPlaybackToken({
+    playbackId: "provider-playback-1",
+    viewerId: "privy-user-1",
+    issuer: "https://tivi.example",
+    privateKey: Buffer.from(privateKey.export({ type: "pkcs8", format: "pem" })).toString("base64"),
+    publicKey: "provider-issued-public-key-base64",
+  });
+  const [header, encoded] = token.split(".");
+  const jwtHeader = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
   const claims = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  assert.equal(jwtHeader.alg, "ES256");
   assert.equal(claims.sub, "provider-playback-1");
-  assert.equal(claims.aud, "livepeer");
+  assert.equal(claims.iss, "https://tivi.example");
+  assert.equal(claims.pub, "provider-issued-public-key-base64");
+  assert.equal(claims.action, "pull");
+  assert.equal(claims.video, "none");
   assert.equal(claims.exp - claims.iat, 300);
-  assert.equal(claims.viewer_id, "privy-user-1");
-  assert.equal(tokens.playbackTokenExpiresAt(1_700_000_000_000), 1_700_000_300_000);
+  assert.equal(claims.custom.viewer_id, "privy-user-1");
+  assert.ok(tokens.playbackTokenExpiresAt() - Date.now() >= 299_000);
 });
 
 test("provider creation forces JWT playback so direct manifests cannot bypass TiVi access", () => {
