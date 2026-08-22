@@ -96,6 +96,13 @@ test("a client claiming digital cannot bypass a physical server quote before tra
   assert.doesNotMatch(flow.slice(0, sendIndex), /validateCommerceCheckout\(product/);
 });
 
+test("physical mock checkout rejects stale revisions and missing delivery binding", () => {
+  const buyer = "0x1111111111111111111111111111111111111111";
+  assert.equal(commerceMock.isMockCheckoutSessionValid(`mock-checkout:${buyer}:physical:1:delivery`, buyer, "physical", 1), true);
+  assert.equal(commerceMock.isMockCheckoutSessionValid(`mock-checkout:${buyer}:physical:0:delivery`, buyer, "physical", 1), false);
+  assert.equal(commerceMock.isMockCheckoutSessionValid(`mock-checkout:${buyer}:physical:1`, buyer, "physical", 1), false);
+});
+
 test("mock settlement requests carry the supported wallet identity header", async () => {
   const source = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
   assert.match(source, /x-tvinbio-wallet/);
@@ -110,6 +117,9 @@ test("payment quote keeps the destination out of public product projections", as
   const quoteRoute = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   assert.match(quoteRoute, /resolveOwner/);
   assert.match(quoteRoute, /creator_destination/);
+  assert.match(quoteRoute, /\.eq\("offer_revision", revision\)/);
+  assert.match(quoteRoute, /order_delivery_envelopes/);
+  assert.match(quoteRoute, /\.is\("deleted_at", null\)/);
 });
 
 test("physical fulfilment status transitions allow only the defined lifecycle", () => {

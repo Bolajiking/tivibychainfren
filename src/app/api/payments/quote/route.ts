@@ -3,6 +3,7 @@ import { MOCK_MODE } from "@/lib/config";
 import { resolveOwner, authError } from "@/lib/auth/owner";
 import { supabaseAdmin } from "@/lib/db/client";
 import { products } from "@/lib/mock/seed";
+import { isMockCheckoutSessionValid } from "@/lib/commerce-mock";
 import { normalizeAddress, isEvmAddress } from "@/lib/access";
 import { asRecord } from "@/lib/input-normalizers";
 
@@ -21,7 +22,7 @@ export async function POST(req: Request) {
     const product = products.find((item) => item.id === productId);
     if (!product) return bad("bad_product");
     const fulfillmentKind = product.productType === "merch" || product.productType === "physical" ? "physical" : "digital";
-    if (fulfillmentKind === "physical" && checkoutSessionId !== mockCheckoutSessionId(owner.walletAddress, productId)) {
+    if (fulfillmentKind === "physical" && !isMockCheckoutSessionValid(checkoutSessionId, owner.walletAddress, productId, 1)) {
       return bad("checkout_required");
     }
     return quote({
@@ -44,8 +45,12 @@ export async function POST(req: Request) {
     if (!checkoutSessionId) return bad("checkout_required");
     const checkout = await db.from("commerce_checkout_sessions").select("id")
       .eq("id", checkoutSessionId).eq("product_id", productId).eq("buyer_address", normalizeAddress(owner.walletAddress))
+      .eq("offer_revision", revision)
       .is("consumed_at", null).gt("expires_at", new Date().toISOString()).maybeSingle();
     if (checkout.error || !checkout.data) return bad("checkout_required");
+    const delivery = await db.from("order_delivery_envelopes").select("id")
+      .eq("checkout_session_id", checkout.data.id).is("order_id", null).is("deleted_at", null).not("envelope", "is", null).maybeSingle();
+    if (delivery.error || !delivery.data) return bad("checkout_required");
   }
   return quote({ destination, amountUsd: units / 1_000_000, fulfillmentKind, offerRevision: revision });
 }
@@ -54,6 +59,3 @@ function quote(value: { destination: string; amountUsd: number; fulfillmentKind:
   return NextResponse.json({ ok: true, ...value });
 }
 function bad(error: string) { return NextResponse.json({ ok: false, error }, { status: 400 }); }
-function mockCheckoutSessionId(walletAddress: string, productId: string) {
-  return `mock-checkout:${walletAddress.toLowerCase()}:${productId}`;
-}
