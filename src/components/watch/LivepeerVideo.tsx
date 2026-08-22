@@ -12,11 +12,14 @@ import { playbackTransportPolicy } from "@/lib/livepeer/playback-gating";
  */
 export default function LivepeerVideo({
   src,
+  token,
   mode,
   className,
   autoPlay,
 }: {
   src: PlaybackSrc;
+  /** Server-minted Livepeer JWT; never a manifest query parameter. */
+  token: string;
   mode: "live" | "vod";
   className?: string;
   autoPlay?: boolean;
@@ -25,6 +28,7 @@ export default function LivepeerVideo({
   return (
     <LP.Root
       src={src}
+      jwt={token}
       autoPlay={autoPlay}
       volume={transport.volume}
       lowLatency={transport.lowLatency}

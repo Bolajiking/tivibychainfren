@@ -16,6 +16,7 @@ import {
   parseForceNewLivepeerStream,
   shouldReuseLivepeerStream,
 } from "@/lib/livepeer/sessions";
+import { enforceJwtPlaybackPolicy } from "@/lib/livepeer/playback-token";
 
 /**
  * The Livepeer key-holder proxy (spec §8.1). The LIVEPEER_API_KEY is injected
@@ -85,7 +86,11 @@ async function handler(req: Request, ctx: { params: Promise<{ path: string[] }> 
       rule.method === "PATCH" && segments[0] === "stream"
         ? filterWritableStreamFields(rawBody)
         : stripInternalFields(rawBody);
-    bodyText = JSON.stringify(forwarded);
+    // All TiVi-created media is provider-enforced. The browser can only play
+    // through the token route; a copied HLS manifest has no Livepeer JWT.
+    const protectedPlayback = req.method === "POST" &&
+      (segments[0] === "stream" || (segments[0] === "asset" && segments[1] === "request-upload"));
+    bodyText = JSON.stringify(protectedPlayback ? enforceJwtPlaybackPolicy(forwarded) : forwarded);
   }
 
   let upstream: Response;

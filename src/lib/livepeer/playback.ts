@@ -20,10 +20,11 @@ export type PlaybackSrc = NonNullable<ReturnType<typeof getSrc>>;
  * yet (keep polling).
  */
 export type PlaybackInfo =
-  | { state: "ready"; sources: PlaybackSrc; live: boolean }
+  | { state: "ready"; sources: PlaybackSrc; live: boolean; token?: string; tokenExpiresAt?: number }
   | { state: "starting" }
   | { state: "processing" }
   | { state: "not_found" }
+  | { state: "denied"; error?: string }
   | { state: "mock" };
 
 type PlaybackPayload = {

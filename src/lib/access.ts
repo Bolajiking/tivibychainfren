@@ -20,3 +20,33 @@ export function hasAccess(opts: {
   if (resource.paidUsers.some((p) => matchesAny(wallets, p))) return true;
   return false;
 }
+
+/** A server-side subscription record used for protected playback decisions. */
+export type PlaybackSubscription = {
+  subscriberAddress: string;
+  /** null is a permanent one-time entitlement. */
+  expiresAt: string | null;
+};
+
+/**
+ * Authoritative playback decision. Client-side lock state is deliberately not
+ * an input: only the Privy-verified wallet list and server-read entitlements
+ * can mint a provider token.
+ */
+export function hasProtectedPlaybackAccess(opts: {
+  resource: Pick<Stream | Video, "creatorId" | "viewMode" | "paidUsers" | "playbackId">;
+  wallets: string[];
+  subscriptions: PlaybackSubscription[];
+  now?: number;
+}): boolean {
+  const { resource, wallets, subscriptions, now = Date.now() } = opts;
+  if (matchesAny(wallets, resource.creatorId)) return true;
+  if (resource.viewMode === "free") return true;
+  // `paid_users` is a denormalised one-time-unlock list. Never let it bypass
+  // an expired monthly entitlement while the nightly pruning job is delayed.
+  if (resource.viewMode === "one-time" && resource.paidUsers.some((address) => matchesAny(wallets, address))) return true;
+  return subscriptions.some((subscription) =>
+    matchesAny(wallets, subscription.subscriberAddress) &&
+    (!subscription.expiresAt || new Date(subscription.expiresAt).getTime() > now),
+  );
+}
