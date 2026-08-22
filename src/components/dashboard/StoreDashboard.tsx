@@ -87,7 +87,7 @@ export function StoreDashboard() {
         <button onClick={() => setSection("products")} className={`rounded-lg px-3 py-1.5 ${section === "products" ? "bg-white/[0.10] font-semibold text-white" : "text-muted"}`}>Products</button>
         <button onClick={() => setSection("orders")} className={`rounded-lg px-3 py-1.5 ${section === "orders" ? "bg-white/[0.10] font-semibold text-white" : "text-muted"}`}>Orders</button>
       </div>
-      {section === "products" ? <StoreManager initial={payload?.products ?? []} creator={creator} stream={stream} /> : <OrdersManager orders={payload?.orders ?? []} />}
+      {section === "products" ? <StoreManager initial={payload?.products ?? []} creator={creator} stream={stream} videos={payload?.videos ?? []} /> : <OrdersManager orders={payload?.orders ?? []} creatorId={creator.creatorId} />}
     </StoreShell>
   );
 }

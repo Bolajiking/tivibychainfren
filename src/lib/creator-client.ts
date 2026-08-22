@@ -1,5 +1,5 @@
 import { getAccessToken } from "@/lib/auth/privy-bridge";
-import type { FeaturedProductWithProduct, Product, Stream } from "@/lib/types";
+import type { FeaturedProductWithProduct, FulfilmentKind, Product, Stream } from "@/lib/types";
 
 interface ProductInput {
   playbackId: string;
@@ -7,6 +7,9 @@ interface ProductInput {
   description?: string;
   price: string | number;
   productType?: string;
+  fulfillmentKind?: FulfilmentKind;
+  allowRepeatPurchase?: boolean;
+  resource?: { kind: "stream" | "video"; playbackId: string } | null;
   inventory?: string | number;
   subsOnly?: boolean;
   imageColor?: string;

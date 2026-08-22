@@ -150,7 +150,7 @@ async function loadCreatorPayload(
     db.from("notifications").select("*").eq("creator_id", creatorId).order("created_at", { ascending: false }).limit(100),
     // The dashboard only needs a creator-safe receipt. Buyer identity and
     // delivery information never enter browser state through this payload.
-    db.from("orders").select("id,product_id,amount,tx_hash,status,product_snapshot,created_at").eq("seller_address", creatorId).order("created_at", { ascending: false }).limit(100),
+    db.from("orders").select("id,product_id,amount,tx_hash,status,product_snapshot,fulfillment_status,created_at,fulfilled_at,cancelled_at").eq("seller_address", creatorId).order("created_at", { ascending: false }).limit(100),
     db.from("subscriptions").select("subscriber_address,expires_at").eq("creator_id", creatorId).limit(1000),
   ]);
   const creatorProfile = rowToCreator(creator.data);
@@ -185,10 +185,13 @@ function creatorOrderReceipt(row: Record<string, unknown>): CreatorOrder {
     status: row.status as CreatorOrder["status"],
     productSnapshot: {
       name: typeof snapshot.name === "string" ? snapshot.name : "",
-      price: Number(snapshot.price ?? 0),
+      price: snapshot.price !== undefined ? Number(snapshot.price) : snapshot.price_usdc_units !== undefined ? Number(snapshot.price_usdc_units) / 1_000_000 : Number(row.amount ?? 0),
       imageColor: typeof snapshot.imageColor === "string" ? snapshot.imageColor : "#2b2b2b",
     },
     createdAt: String(row.created_at ?? ""),
+    fulfillmentStatus: row.fulfillment_status as CreatorOrder["fulfillmentStatus"],
+    fulfilledAt: row.fulfilled_at ? String(row.fulfilled_at) : null,
+    cancelledAt: row.cancelled_at ? String(row.cancelled_at) : null,
   };
 }
 

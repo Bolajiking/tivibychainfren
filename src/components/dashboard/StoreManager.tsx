@@ -9,11 +9,11 @@ import { Button } from "@/components/ui/Button";
 import { Tile } from "@/components/ui/Media";
 import { createCreatorProduct, updateCreatorProduct, updateCreatorProductStatus, uploadProductImage } from "@/lib/creator-client";
 import { MOCK_MODE } from "@/lib/config";
-import type { Creator, Product, Stream } from "@/lib/types";
+import type { Creator, FulfilmentKind, Product, Stream, Video } from "@/lib/types";
 
-const BLANK = { name: "", description: "", price: "", inventory: "50", productType: "merch" as Product["productType"], subsOnly: false };
+const BLANK = { name: "", description: "", price: "", inventory: "50", fulfillmentKind: "physical" as FulfilmentKind, subsOnly: false, allowRepeatPurchase: false, resourceKind: "stream" as "stream" | "video", resourcePlaybackId: "" };
 
-export function StoreManager({ initial, creator, stream }: { initial: Product[]; creator: Creator; stream: Stream | null }) {
+export function StoreManager({ initial, creator, stream, videos }: { initial: Product[]; creator: Creator; stream: Stream | null; videos: Video[] }) {
   const [items, setItems] = useState(initial);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -38,7 +38,7 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
 
   function openEdit(p: Product) {
     setEditing(p);
-    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: p.inventory === null ? "" : String(p.inventory), productType: p.productType, subsOnly: !!p.subsOnly });
+    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: p.inventory === null ? "" : String(p.inventory), fulfillmentKind: p.fulfillmentKind ?? (p.productType === "physical" || p.productType === "merch" ? "physical" : "digital"), subsOnly: !!p.subsOnly, allowRepeatPurchase: !!p.allowRepeatPurchase, resourceKind: "stream", resourcePlaybackId: "" });
     setImageUrl(p.imageUrl ?? null);
     setImagePreview(p.imageUrl ?? null);
     setOpen(true);
@@ -62,20 +62,25 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
   async function save() {
     if (!form.name || !form.price) return toast.error("Add a name and price");
     if (!editing && !stream) return toast.error("Create your channel stream first");
+    if (form.fulfillmentKind !== "physical" && !editing && !form.resourcePlaybackId) return toast.error("Choose the stream or replay this purchase unlocks");
+
+    const productType: Product["productType"] = form.fulfillmentKind === "physical" ? "merch" : "digital";
+    const resource = form.resourcePlaybackId ? { kind: form.resourceKind, playbackId: form.resourcePlaybackId } : undefined;
+    const commerceFields = { fulfillmentKind: form.fulfillmentKind, allowRepeatPurchase: form.allowRepeatPurchase, resource };
 
     setSaving(true);
     try {
       if (editing) {
         const updated = await updateCreatorProduct(
           editing.id,
-          { name: form.name, description: form.description, price: form.price, inventory: form.inventory, productType: form.productType, subsOnly: form.subsOnly, imageUrl },
+          { name: form.name, description: form.description, price: form.price, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", productType, subsOnly: form.subsOnly, imageUrl, ...commerceFields },
           creator.creatorId,
         );
         setItems((cur) => cur.map((it) => (it.id === editing.id ? updated : it)));
         toast.success(`${updated.name} updated`);
       } else {
         const product = await createCreatorProduct(
-          { playbackId: stream!.playbackId, name: form.name, description: form.description, price: form.price, productType: form.productType, inventory: form.inventory, subsOnly: form.subsOnly, imageUrl },
+          { playbackId: stream!.playbackId, name: form.name, description: form.description, price: form.price, productType, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", subsOnly: form.subsOnly, imageUrl, ...commerceFields },
           creator.creatorId,
         );
         setItems((cur) => [product, ...cur]);
@@ -128,6 +133,7 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-faint">
                 <span className="receipt text-white">${p.price}</span>
                 <span>· {p.inventory === null ? "Unlimited" : `${p.inventory} in stock`}</span>
+                <span>· {p.fulfillmentKind ?? "physical"}</span>
                 {p.subsOnly && <span className="rounded bg-beam/[0.18] px-1.5 py-px text-[8px] font-bold text-beam-soft">SUBS</span>}
                 <StatusBadge status={p.status} />
               </div>
@@ -171,17 +177,34 @@ export function StoreManager({ initial, creator, stream }: { initial: Product[];
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Product name" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none sm:col-span-2" />
           <input value={form.price} onChange={(e) => set({ price: e.target.value.replace(/[^0-9.]/g, "") })} placeholder="Price (USDC)" inputMode="decimal" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
-          <input value={form.inventory} onChange={(e) => set({ inventory: e.target.value.replace(/[^0-9]/g, "") })} placeholder="Inventory" inputMode="numeric" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
-          <select value={form.productType} onChange={(e) => set({ productType: e.target.value as Product["productType"] })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none sm:col-span-2">
-            <option value="merch">Merch</option>
-            <option value="physical">Physical</option>
-            <option value="digital">Digital</option>
-            <option value="ad">Paid spot</option>
+          <input value={form.inventory} disabled={form.fulfillmentKind !== "physical"} onChange={(e) => set({ inventory: e.target.value.replace(/[^0-9]/g, "") })} placeholder={form.fulfillmentKind === "physical" ? "Inventory" : "Unlimited"} inputMode="numeric" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none disabled:opacity-50" />
+          <select value={form.fulfillmentKind} onChange={(e) => set({ fulfillmentKind: e.target.value as FulfilmentKind })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none sm:col-span-2">
+            <option value="physical">Physical item · delivery</option>
+            <option value="digital">Digital replay · permanent access</option>
+            <option value="membership">Membership · 30 days</option>
+            <option value="live">Live event · stream access</option>
           </select>
+          {form.fulfillmentKind !== "physical" && (
+            <>
+              <select value={form.resourceKind} onChange={(e) => set({ resourceKind: e.target.value as "stream" | "video", resourcePlaybackId: "" })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none">
+                <option value="stream">Stream</option>
+                <option value="video">Replay</option>
+              </select>
+              <select value={form.resourcePlaybackId} onChange={(e) => set({ resourcePlaybackId: e.target.value })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none">
+                <option value="">{editing ? "Keep current resource" : "Choose resource"}</option>
+                {form.resourceKind === "stream" && stream ? <option value={stream.playbackId}>{stream.title}</option> : null}
+                {form.resourceKind === "video" && videos.map((video) => <option key={video.playbackId} value={video.playbackId}>{video.title}</option>)}
+              </select>
+            </>
+          )}
           <textarea value={form.description} onChange={(e) => set({ description: e.target.value })} placeholder="Description" className="min-h-24 resize-none rounded-[13px] border border-white/12 bg-white/[0.06] px-4 py-3 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none sm:col-span-2" />
           <label className="flex h-12 items-center gap-2.5 rounded-[13px] border border-white/12 bg-white/[0.04] px-4 text-[12px] text-ink-dim sm:col-span-2">
             <input type="checkbox" checked={form.subsOnly} onChange={(e) => set({ subsOnly: e.target.checked })} className="size-4 accent-[#40acff]" />
             Subscribers only
+          </label>
+          <label className="flex h-12 items-center gap-2.5 rounded-[13px] border border-white/12 bg-white/[0.04] px-4 text-[12px] text-ink-dim sm:col-span-2">
+            <input type="checkbox" checked={form.allowRepeatPurchase} onChange={(e) => set({ allowRepeatPurchase: e.target.checked })} className="size-4 accent-[#40acff]" />
+            Allow the same fan to purchase more than once
           </label>
         </div>
         <Button size="lg" className="mt-4 w-full" onClick={save} disabled={saving || uploadingImage}>

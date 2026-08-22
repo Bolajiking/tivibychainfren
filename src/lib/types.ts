@@ -91,6 +91,9 @@ export interface Order {
   status: OrderStatus;
   productSnapshot: Pick<Product, "name" | "price" | "imageColor">;
   createdAt: string;
+  fulfillmentStatus?: PhysicalFulfilmentStatus | null;
+  fulfilledAt?: string | null;
+  cancelledAt?: string | null;
 }
 
 /** Safe creator-dashboard order shape. Buyer/seller identity stays server-side. */
