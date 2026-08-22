@@ -1,30 +1,58 @@
 #!/usr/bin/env node
-/**
- * Skip-safe commerce schema harness.
- *
- * This repository has no disposable Postgres provisioner. The accompanying
- * node:test suite checks structural invariants without touching a database.
- * For transaction integration testing, set COMMERCE_TEST_DATABASE_URL to an
- * isolated throwaway Postgres/Supabase database, apply migrations 0001–0020,
- * then run a dedicated SQL transaction test runner in that environment.
- * This script intentionally does not connect to any database or infer a URL.
- */
-import { readFile } from "node:fs/promises";
+/** Rollback-only migration and commerce transaction harness for a disposable Postgres DB. */
+import { readFile, readdir } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 
-const migrationUrl = new URL("../supabase/migrations/0020_unified_commerce.sql", import.meta.url);
-const sql = await readFile(migrationUrl, "utf8");
-const invariants = [
-  "settle_commerce_payment",
-  "price_or_product_changed",
-  "order_delivery_envelopes",
-  "cleanup_unified_commerce_data",
-];
-for (const invariant of invariants) {
-  if (!sql.includes(invariant)) throw new Error(`missing commerce SQL invariant: ${invariant}`);
+const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
+const files = (await readdir(migrationsDir)).filter((name) => /^\d{4}_.+\.sql$/.test(name)).sort();
+const commerceSql = await readFile(new URL("0020_unified_commerce.sql", migrationsDir), "utf8");
+for (const invariant of ["settle_commerce_payment", "price_or_product_changed", "order_delivery_envelopes", "cleanup_unified_commerce_data"]) {
+  if (!commerceSql.includes(invariant)) throw new Error(`missing commerce SQL invariant: ${invariant}`);
 }
 console.log("Commerce SQL static invariants passed.");
-if (process.env.COMMERCE_TEST_DATABASE_URL) {
-  console.log("COMMERCE_TEST_DATABASE_URL is set, but this repository has no configured disposable-DB runner; no database connection was made.");
-} else {
-  console.log("Database transaction integration skipped: set up an isolated ephemeral DB as documented in this file.");
+
+const databaseUrl = process.env.COMMERCE_TEST_DATABASE_URL;
+if (!databaseUrl) {
+  console.log("Database transaction integration skipped: set COMMERCE_TEST_DATABASE_URL to an isolated test database.");
+  process.exit(0);
 }
+if (process.env.COMMERCE_TEST_DATABASE_CONFIRM !== "rollback-only") {
+  throw new Error("Refusing database access. Set COMMERCE_TEST_DATABASE_CONFIRM=rollback-only for an isolated test database.");
+}
+const parsed = new URL(databaseUrl);
+const databaseName = parsed.pathname.replace(/^\//, "");
+if (!/(test|testing|ci|ephemeral|temp|tmp)/i.test(databaseName)) {
+  throw new Error(`Refusing database '${databaseName}': its name must clearly identify a disposable test database.`);
+}
+
+// Supabase's storage migration needs the platform-owned storage schema and is
+// unrelated to commerce. Every application migration otherwise runs in one
+// transaction, followed by a real RPC call and durable replay assertion.
+const migrations = await Promise.all(files.filter((name) => name !== "0009_channel_art_bucket.sql").map((name) => readFile(new URL(name, migrationsDir), "utf8")));
+const sql = `
+BEGIN;
+DO $roles$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
+END $roles$;
+${migrations.join("\n")}
+DO $commerce_test$
+DECLARE first_result jsonb; replay_result jsonb;
+BEGIN
+  first_result := settle_commerce_payment('0xcommerce-db-test', '0x0000000000000000000000000000000000000001', 'missing-product', 1, '0x0000000000000000000000000000000000000002', 1000000, null);
+  replay_result := settle_commerce_payment('0xcommerce-db-test', '0x0000000000000000000000000000000000000001', 'missing-product', 1, '0x0000000000000000000000000000000000000002', 1000000, null);
+  IF first_result->>'outcome' <> 'price_or_product_changed' THEN RAISE EXCEPTION 'unexpected first outcome: %', first_result; END IF;
+  IF replay_result->>'outcome' <> first_result->>'outcome' THEN RAISE EXCEPTION 'settlement replay was not durable'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash = '0xcommerce-db-test') THEN RAISE EXCEPTION 'settlement ledger was not written'; END IF;
+END $commerce_test$;
+ROLLBACK;
+`;
+
+const result = spawnSync("psql", [databaseUrl, "--no-psqlrc", "--set", "ON_ERROR_STOP=1", "--quiet"], { input: sql, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+if (result.error) throw result.error;
+if (result.status !== 0) {
+  process.stderr.write(result.stderr);
+  process.exit(result.status ?? 1);
+}
+console.log("Commerce migrations and rollback-only transaction assertions passed.");
