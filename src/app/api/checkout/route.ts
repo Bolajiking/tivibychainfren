@@ -7,6 +7,7 @@ import { products } from "@/lib/mock/seed";
 import { asRecord } from "@/lib/input-normalizers";
 import { buyerSafeCheckoutReceipt, canCreateCheckout, checkoutBinding } from "@/lib/commerce-routes";
 import { encryptOrderDelivery, orderDeliveryKeyringFromServerEnvironment } from "@/lib/order-delivery";
+import { parseOrderDelivery } from "@/lib/order-delivery-schema";
 
 export async function POST(req: Request) {
   let body: Record<string, unknown>;
@@ -15,8 +16,8 @@ export async function POST(req: Request) {
   try { owner = await resolveOwner(req, body); } catch (error) { return authError(error); }
   const buyerAddress = normalizeAddress(owner.walletAddress);
   const productId = string(body.productId);
-  const delivery = asRecord(body.delivery);
-  if (!isEvmAddress(buyerAddress) || !productId || !hasDelivery(delivery)) return bad("bad_checkout");
+  const delivery = parseOrderDelivery(body.delivery);
+  if (!isEvmAddress(buyerAddress) || !productId || !delivery) return bad("bad_checkout");
 
   if (MOCK_MODE) {
     const product = products.find((candidate) => candidate.id === productId);
@@ -60,5 +61,4 @@ export async function POST(req: Request) {
 }
 
 function string(value: unknown) { return typeof value === "string" ? value.trim() : ""; }
-function hasDelivery(value: Record<string, unknown>) { return Object.keys(value).length > 0; }
 function bad(error: string) { return NextResponse.json({ ok: false, error }, { status: 400 }); }
