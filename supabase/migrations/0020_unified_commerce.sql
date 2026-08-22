@@ -261,11 +261,9 @@ begin
     return jsonb_build_object('outcome', v_existing.commerce_outcome, 'order_id', v_existing.order_id);
   end if;
 
-  select * into v_product from products where id = p_product_id for update;
-  if not found then
-    return jsonb_build_object('outcome', 'price_or_product_changed', 'order_id', null);
-  end if;
-
+  -- Claim every verified hash before looking up the offer. The default is a
+  -- terminal conservative outcome, including when the product no longer
+  -- exists, so recreating an ID cannot make this payment settle later.
   insert into settled_payments (
     tx_hash, moment, payer, recipient, amount, resource_id, commerce_outcome,
     offer_revision, price_usdc_units
@@ -277,6 +275,11 @@ begin
   if not found then
     select * into v_existing from settled_payments where tx_hash = p_tx_hash;
     return jsonb_build_object('outcome', v_existing.commerce_outcome, 'order_id', v_existing.order_id);
+  end if;
+
+  select * into v_product from products where id = p_product_id for update;
+  if not found then
+    return jsonb_build_object('outcome', 'price_or_product_changed', 'order_id', null);
   end if;
 
   if v_product.status <> 'active'

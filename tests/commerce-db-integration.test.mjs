@@ -75,3 +75,15 @@ test("physical fulfillment status is separate from legacy order_status and drive
   assert.match(sql, /coalesce\(o\.fulfilled_at, o\.cancelled_at\) <= now\(\) - interval '90 days'/i);
   assert.doesNotMatch(sql, /set status = 'delivered'|set status = 'cancelled'/i);
 });
+
+test("unknown products receive a durable transaction outcome before returning", async () => {
+  const sql = await readFile(migration, "utf8");
+  const ledgerInsert = sql.indexOf("insert into settled_payments (");
+  const productLookup = sql.indexOf("select * into v_product from products where id = p_product_id for update");
+  const unknownProductReturn = sql.indexOf("return jsonb_build_object('outcome', 'price_or_product_changed', 'order_id', null);");
+
+  assert.ok(ledgerInsert >= 0 && productLookup >= 0 && unknownProductReturn >= 0);
+  assert.ok(ledgerInsert < productLookup, "the hash is claimed before an unknown-product outcome");
+  assert.ok(productLookup < unknownProductReturn, "the claimed hash is finalized as product changed");
+  assert.match(sql, /on conflict \(tx_hash\) do nothing returning \* into v_existing;[\s\S]*return jsonb_build_object\('outcome', v_existing\.commerce_outcome/i);
+});
