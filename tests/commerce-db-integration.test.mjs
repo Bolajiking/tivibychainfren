@@ -57,3 +57,21 @@ test("final-stock contention locks the offer and durably leaves one winner and o
   assert.match(sql, /returning inventory into v_reserved;[\s\S]*if not found then[\s\S]*'oversold'/i);
   assert.match(sql, /commerce_outcome = 'settled'[\s\S]*return jsonb_build_object\('outcome', 'settled'/i);
 });
+
+test("legacy product type edits synchronize fulfillment and revision semantics", async () => {
+  const sql = await readFile(migration, "utf8");
+  assert.match(sql, /if new\.product_type is distinct from old\.product_type then[\s\S]*new\.fulfillment_kind := case/i);
+  assert.match(sql, /when new\.product_type in \('physical', 'merch'\) then 'physical'::fulfillment_kind/i);
+  assert.match(sql, /or new\.fulfillment_kind is distinct from old\.fulfillment_kind[\s\S]*new\.offer_revision := old\.offer_revision \+ 1/i);
+});
+
+test("physical fulfillment status is separate from legacy order_status and drives PII cleanup", async () => {
+  const sql = await readFile(migration, "utf8");
+  assert.match(sql, /add column if not exists fulfillment_status text/i);
+  assert.match(sql, /fulfillment_status is null or fulfillment_status in \('pending', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'\)/i);
+  assert.match(sql, /new\.fulfillment_status = 'delivered'[\s\S]*new\.fulfilled_at/i);
+  assert.match(sql, /new\.fulfillment_status = 'cancelled'[\s\S]*new\.cancelled_at/i);
+  assert.match(sql, /case when v_product\.fulfillment_kind = 'physical' then 'pending' else null end/i);
+  assert.match(sql, /coalesce\(o\.fulfilled_at, o\.cancelled_at\) <= now\(\) - interval '90 days'/i);
+  assert.doesNotMatch(sql, /set status = 'delivered'|set status = 'cancelled'/i);
+});

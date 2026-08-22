@@ -87,6 +87,14 @@ for each row execute function populate_product_commerce_fields();
 create or replace function bump_product_offer_revision()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
+  -- product_type remains a legacy API field. Any legacy edit deterministically
+  -- updates the authoritative fulfillment kind before quote validation.
+  if new.product_type is distinct from old.product_type then
+    new.fulfillment_kind := case
+      when new.product_type in ('physical', 'merch') then 'physical'::fulfillment_kind
+      else 'digital'::fulfillment_kind
+    end;
+  end if;
   if new.price is distinct from old.price then
     if new.price < 0 or new.price <> trunc(new.price, 6) then
       raise exception 'products.price must be non-negative with no more than 6 decimal places';
@@ -191,8 +199,38 @@ revoke all on commerce_entitlements from public, anon, authenticated;
 
 alter table orders
   add column if not exists offer_revision bigint,
+  add column if not exists fulfillment_status text,
   add column if not exists fulfilled_at timestamptz,
   add column if not exists cancelled_at timestamptz;
+alter table orders drop constraint if exists orders_fulfillment_status_check;
+alter table orders add constraint orders_fulfillment_status_check check (
+  fulfillment_status is null or fulfillment_status in ('pending', 'processing', 'shipped', 'delivered', 'cancelled', 'returned')
+);
+
+-- `orders.status` is payment/order lifecycle history; never infer shipping
+-- completion from it. Existing physical orders enter explicit creator tracking
+-- at pending, while non-physical legacy orders remain null.
+update orders o set fulfillment_status = 'pending'
+where o.fulfillment_status is null and exists (
+  select 1 from products p where p.id = o.product_id and p.fulfillment_kind = 'physical'
+);
+
+create or replace function maintain_order_fulfillment_timestamps()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.fulfillment_status = 'delivered'
+     and new.fulfillment_status is distinct from old.fulfillment_status then
+    new.fulfilled_at := coalesce(new.fulfilled_at, now());
+  elsif new.fulfillment_status = 'cancelled'
+     and new.fulfillment_status is distinct from old.fulfillment_status then
+    new.cancelled_at := coalesce(new.cancelled_at, now());
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists orders_fulfillment_timestamps on orders;
+create trigger orders_fulfillment_timestamps before update of fulfillment_status on orders
+for each row execute function maintain_order_fulfillment_timestamps();
 
 -- This RPC is server-only. The server has already verified the Base transfer;
 -- supplied expected values are route-derived quote bindings, never client-side
@@ -301,10 +339,11 @@ begin
     update commerce_checkout_sessions set consumed_at = now() where id = p_checkout_session_id;
   end if;
 
-  insert into orders(product_id, buyer_address, seller_address, amount, tx_hash, status, product_snapshot, offer_revision)
+  insert into orders(product_id, buyer_address, seller_address, amount, tx_hash, status, product_snapshot, offer_revision, fulfillment_status)
     values (p_product_id, lower(p_payer), v_product.creator_destination,
       v_product.price_usdc_units::numeric / 1000000, p_tx_hash, 'completed',
-      jsonb_build_object('name', v_product.name, 'price_usdc_units', v_product.price_usdc_units), v_product.offer_revision)
+      jsonb_build_object('name', v_product.name, 'price_usdc_units', v_product.price_usdc_units), v_product.offer_revision,
+      case when v_product.fulfillment_kind = 'physical' then 'pending' else null end)
     returning id into v_order_id;
 
   if not v_product.allow_repeat_purchase then
