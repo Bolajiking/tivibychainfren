@@ -5,6 +5,10 @@ import { rowToVideo } from "@/lib/db/map";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { matchesAny } from "@/lib/access";
 import {
+  ensureJwtPlaybackPolicy,
+  requiresJwtPolicyUpgrade,
+} from "@/lib/livepeer/policy-sync";
+import {
   asRecord,
   clampRoundedNumber,
   isViewMode,
@@ -74,9 +78,18 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
     return NextResponse.json({ ok: true, video: { playbackId, ...patch } });
   }
 
-  const current = await db.from("videos").select("creator_id").eq("playback_id", playbackId).maybeSingle();
+  const current = await db.from("videos").select("creator_id,view_mode,livepeer_id").eq("playback_id", playbackId).maybeSingle();
   if (!current.data || !matchesAny(owner.walletAddresses, current.data.creator_id)) {
     return NextResponse.json({ ok: false, error: "not_video_owner" }, { status: 403 });
+  }
+
+  const providerId = typeof current.data.livepeer_id === "string" ? current.data.livepeer_id : "";
+  if (patch.view_mode && requiresJwtPolicyUpgrade(current.data.view_mode, patch.view_mode, providerId)) {
+    try {
+      await ensureJwtPlaybackPolicy({ kind: "asset", providerId });
+    } catch {
+      return NextResponse.json({ ok: false, error: "playback_policy_update_failed" }, { status: 502 });
+    }
   }
 
   const { data, error } = await db

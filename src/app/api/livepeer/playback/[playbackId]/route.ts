@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { getPlaybackInfo } from "@/lib/livepeer/playback";
 import { createPlaybackToken, playbackTokenExpiresAt } from "@/lib/livepeer/playback-token";
-import { hasProtectedPlaybackAccess, type PlaybackSubscription } from "@/lib/access";
+import {
+  hasProtectedPlaybackAccess,
+  playbackViewerId,
+  requiresPlaybackAuthentication,
+  type PlaybackSubscription,
+} from "@/lib/access";
 import { requirePrivyUser, PrivyAuthError } from "@/lib/auth/server";
 import { config } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
@@ -24,19 +29,21 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   const resource = await findPlaybackResource(String(playbackId ?? ""), mode);
   if (!resource) return NextResponse.json({ state: "not_found" }, { headers: noStore });
 
-  let viewer;
-  try {
-    viewer = await requirePrivyUser(req);
-  } catch (error) {
-    const status = error instanceof PrivyAuthError ? error.status : 401;
-    return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status, headers: noStore });
-  }
+  let viewer: Awaited<ReturnType<typeof requirePrivyUser>> | null = null;
+  if (requiresPlaybackAuthentication(resource.viewMode)) {
+    try {
+      viewer = await requirePrivyUser(req);
+    } catch (error) {
+      const status = error instanceof PrivyAuthError ? error.status : 401;
+      return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status, headers: noStore });
+    }
 
-  const subscriptions = await findSubscriptions(resource.creatorId, viewer.walletAddresses);
-  const commerceEntitlements = await findCommerceEntitlements(viewer.walletAddresses, resource.playbackId);
-  if (!hasProtectedPlaybackAccess({ resource, wallets: viewer.walletAddresses, subscriptions })
-    && !hasCommercePlaybackAccess(commerceEntitlements, viewer.walletAddresses, resource.playbackId)) {
-    return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status: 403, headers: noStore });
+    const subscriptions = await findSubscriptions(resource.creatorId, viewer.walletAddresses);
+    const commerceEntitlements = await findCommerceEntitlements(viewer.walletAddresses, resource.playbackId);
+    if (!hasProtectedPlaybackAccess({ resource, wallets: viewer.walletAddresses, subscriptions })
+      && !hasCommercePlaybackAccess(commerceEntitlements, viewer.walletAddresses, resource.playbackId)) {
+      return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status: 403, headers: noStore });
+    }
   }
 
   const providerPlaybackId = resource.livepeerPlaybackId;
@@ -49,7 +56,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
 
   const info = await getPlaybackInfo(providerPlaybackId, { mode });
   if (info.state !== "ready") return NextResponse.json(info, { headers: noStore });
-  return NextResponse.json({ ...info, token: await createPlaybackToken({ playbackId: providerPlaybackId, viewerId: viewer.userId, issuer, privateKey, publicKey }), tokenExpiresAt: playbackTokenExpiresAt() }, { headers: noStore });
+  return NextResponse.json({ ...info, token: await createPlaybackToken({ playbackId: providerPlaybackId, viewerId: playbackViewerId(viewer?.userId), issuer, privateKey, publicKey }), tokenExpiresAt: playbackTokenExpiresAt() }, { headers: noStore });
 }
 
 async function findCommerceEntitlements(walletAddresses: string[], playbackId: string): Promise<CommercePlaybackEntitlement[]> {

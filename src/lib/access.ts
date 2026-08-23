@@ -8,6 +8,13 @@ const sameAddress = (a?: string, b?: string) =>
 export const matchesAny = (list: string[], candidate?: string) =>
   !!candidate && list.some((a) => sameAddress(a, candidate));
 
+/** Free media may receive a short guest JWT; paid media requires Privy. */
+export const requiresPlaybackAuthentication = (viewMode: Stream["viewMode"] | Video["viewMode"]) =>
+  viewMode !== "free";
+
+/** Avoid collecting a synthetic identity for frictionless public playback. */
+export const playbackViewerId = (authenticatedViewerId?: string) => authenticatedViewerId || "guest";
+
 // ── The access decision ────────────────────────────────────────────
 // Access if ANY: is creator ∨ in paidUsers[] ∨ valid subscription.
 export function hasAccess(opts: {

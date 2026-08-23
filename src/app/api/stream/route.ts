@@ -7,6 +7,10 @@ import { parseStreamControlInput, streamControlToRow } from "@/lib/creator-strea
 import { asRecord, DEFAULT_DONATION_PRESETS } from "@/lib/input-normalizers";
 import { selectCanonicalStreamRow } from "@/lib/stream-selection";
 import type { Stream } from "@/lib/types";
+import {
+  ensureJwtPlaybackPolicy,
+  requiresJwtPolicyUpgrade,
+} from "@/lib/livepeer/policy-sync";
 
 export async function PATCH(req: Request) {
   let body: unknown;
@@ -48,6 +52,15 @@ export async function PATCH(req: Request) {
     activationSource: record.activationSource === "livepeer_status" ? "livepeer_status" : undefined,
   });
   if (!parsed.ok) return bad(parsed.error);
+
+  const providerId = typeof currentRow.data.livepeer_id === "string" ? currentRow.data.livepeer_id : "";
+  if (requiresJwtPolicyUpgrade(currentRow.data.view_mode, parsed.value.viewMode, providerId)) {
+    try {
+      await ensureJwtPlaybackPolicy({ kind: "stream", providerId });
+    } catch {
+      return NextResponse.json({ ok: false, error: "playback_policy_update_failed" }, { status: 502 });
+    }
+  }
 
   const { data, error } = await db
     .from("streams")
