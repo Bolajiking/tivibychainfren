@@ -74,30 +74,82 @@ The creator controls plan name, description, USDC price, availability, and—on
 fixed-duration plans—the duration. Prices are stored in integer USDC base units.
 A creator may offer one-time and recurring choices together. A plan revision is
 immutable for an accepted checkout; price or benefit changes create a new
-revision for future purchases.
+revision for future purchases. All plans grant the same channel-member access
+scope in this release; tier-specific content and benefit enforcement are out of
+scope.
 
-Recurring means genuine automatic renewal through a revocable, narrowly scoped
-payment authorization. The product does not store private keys or unrestricted
-wallet authority. If the configured wallet/payment rail cannot establish that
-authorization, recurring plans remain unavailable rather than falling back to
-manual 30-day payments under a recurring label.
+An existing recurring agreement renews at the exact price and cadence in the
+revision the member accepted. A creator cannot silently migrate it to a new
+revision. Moving an existing member to a different price or cadence requires
+new member consent. A creator may stop future renewal of a legacy revision only
+at a paid-term boundary with at least 30 days' notice; the member keeps access
+through the paid-through date.
+
+Recurring uses Privy offline actions on the user's self-custodial embedded
+wallet. During recurring checkout, the user adds Tivi's server authorization
+key as an additional signer with a user-owned override policy. The policy
+permits only Privy's `transfer` action and contains one rule for each active
+agreement: source asset `usdc`, source chain `base`, the exact accepted amount,
+the exact creator recipient, and an absolute authorization expiry. It does not
+permit arbitrary transactions, other assets, other chains, or other recipients.
+The policy is owned by the user, so Tivi's signer cannot widen it. Each policy
+authorization is bounded to at most 13 months; continuing beyond that horizon
+requires fresh member consent.
+
+Renewals use the same Privy Transfer API as interactive payments, including its
+Base gas-in-USDC behavior. The server signs only the provider request through a
+managed P-256 authorization key; it never stores or receives the user's private
+key. The member may remove an agreement rule or revoke all delegated signers.
+If the configured Privy signer, user-owned override policy, managed key, or
+Transfer capability is unavailable, recurring plans remain hidden and blocked
+by mainnet preflight rather than falling back to manual 30-day payments under a
+recurring label.
 
 ### Recurring lifecycle
 
-- A successful initial payment activates the membership term.
-- Renewal attempts are idempotent and bound to the plan revision and member.
-- A failed renewal begins a clearly disclosed grace period.
+- A successful initial payment and signer-policy authorization activates the
+  membership term. Neither alone is sufficient.
+- A worker claims due agreements using a database lock. Each renewal has a
+  unique `(agreement_id, period_start)` record and a deterministic provider
+  idempotency key. Settlement independently verifies the Base USDC transaction,
+  payer, creator recipient, exact amount, and accepted plan revision before
+  extending access.
+- A failed renewal begins a seven-day grace period during which access remains
+  active. Retries are bounded and recorded; concurrent workers cannot create a
+  second renewal for the same term.
 - Successful recovery extends access from the existing term boundary and never
   shortens an already paid term.
 - Exhausting the grace period expires member access while preserving follows,
   one-time content purchases, Store purchases, receipts, and history.
 - The member can cancel future renewal at any time; cancellation preserves
-  access through the paid-through date.
+  access through the paid-through date. The server disables the agreement
+  immediately, then the signed wallet-policy update removes its transfer rule.
+  If other Tivi agreements remain, their rules are preserved. The member can
+  instead revoke all delegated signers, which stops every Tivi renewal.
 - The creator may archive a plan for new sales, but cannot retroactively erase a
   settled access term.
 
 The initial supported recurring cadences are monthly and annual. Quarterly is
 outside this release.
+
+### Multiple plans and transitions
+
+Only one channel-access relationship can be active or scheduled for a given
+member and creator. This prevents overlapping renewal agreements and duplicate
+charges.
+
+- Permanent access suppresses all future channel-plan checkout for that creator.
+- Buying another fixed-duration pass extends from the later of now or the
+  current paid-through timestamp; fixed terms do not overlap.
+- Moving from fixed access to recurring queues the recurring agreement to begin
+  at the fixed paid-through timestamp. The UI shows the future start and no
+  renewal is collected before it.
+- Moving between monthly and annual cancels the old agreement's next renewal
+  and queues the new revision at the existing paid-through timestamp. There is
+  no proration in this release.
+- Buying permanent access cancels future renewal and grants permanent access
+  after its one-time payment settles.
+- A content ticket or Store order never participates in these transition rules.
 
 ## Livestream and VOD Policies
 
@@ -121,14 +173,18 @@ unlock UI never invents a monthly offer merely because a resource is protected.
 ### Livestream tickets and replay
 
 A paid livestream has an explicit `includes_replay` setting, on by default.
-When enabled, the settled ticket creates grants for the livestream and its
-resulting replay identity. If the replay asset is created later, the system
-links it to the original event and applies the already-settled ticket grant.
+Every livestream has an immutable event ID. When replay is included, the ticket
+entitlement binds to that event ID rather than to an asset that may not exist
+yet. The event may have exactly one current canonical replay. When the replay is
+created later, the resolver recognizes event-ticket ownership for that replay.
 When disabled, the ticket copy clearly says live access only.
 
 The creator may publish the replay under a different policy after the event,
 but changing that policy cannot remove replay access already promised by a
-settled ticket.
+settled ticket. Replacing a canonical replay is an explicit audited action: the
+replacement becomes the only canonical replay covered by the event ticket and
+the prior asset is archived from event-ticket playback. Detached uploads,
+highlights, clips, and additional VODs never inherit the event entitlement.
 
 ## Store Boundaries
 
@@ -182,12 +238,21 @@ tables remain server-only with row-level security and revoked direct writes.
 - starts-at, paid-through/expires-at, status, cancellation metadata
 - unique idempotency/source-payment keys
 - no resource playback ID because the scope is the creator's channel
+- unique active-or-scheduled relationship for each creator/member pair
 
 ### `recurring_payment_agreements`
 
-- member, plan revision, authorization-provider reference, state
+- member, plan revision, Privy wallet/signer/policy references, authorization
+  expiry, and state
 - next renewal time, last attempt, retry/grace state, cancellation state
 - no private key, seed phrase, unrestricted token, or raw wallet credential
+
+### `recurring_renewal_attempts`
+
+- agreement, period start/end, accepted amount and creator recipient
+- deterministic idempotency key, Privy action ID, transaction hash, state
+- unique agreement/period and unique settled transaction constraints
+- timestamps and sanitized failure stage for bounded retry/reconciliation
 
 ### `content_access_policies`
 
@@ -201,7 +266,7 @@ tables remain server-only with row-level security and revoked direct writes.
 
 - buyer, creator, resource kind, stable resource ID
 - source offer revision, source payment/order, settled timestamp
-- optional linked event/replay scope promised at purchase
+- optional immutable livestream event ID for promised canonical replay access
 - non-expiring unless the product explicitly introduces rentals in a future spec
 - unique source payment and buyer/resource purchase claim
 
@@ -214,8 +279,14 @@ not query Store entitlements.
 
 ## Authoritative Access Decision
 
-All protected playback token issuance uses one server-side resolver. For a
-specific wallet and resource it evaluates, in order:
+All protected playback token issuance uses one server-side resolver. Access is
+owned by the single canonical Privy embedded wallet that signed or funded the
+purchase. Linking another wallet to the same Privy user does not merge or share
+entitlements. Unlinking an external wallet has no effect. Moving ownership to a
+replacement embedded wallet requires a separate, authenticated, audited account
+recovery flow and never happens from an incidental linked-wallet change.
+
+For the canonical wallet and resource the resolver evaluates, in order:
 
 1. The wallet owns the channel.
 2. The resource policy is public.
@@ -228,7 +299,8 @@ Free follows are never queried by the resolver. Store orders and Store
 entitlements are never queried by the resolver. A channel grant cannot satisfy
 `one_time_only`, and a content purchase cannot unlock a different resource.
 Client lock state and client-provided wallet addresses are never authorization
-inputs. The authenticated wallet set and all grants are read server-side.
+inputs. The canonical embedded wallet is resolved from the verified Privy user
+server-side, and all grants are read server-side.
 
 Public resources may receive short-lived guest playback tokens when the video
 provider requires JWT playback. Protected resources require authenticated,
@@ -240,6 +312,8 @@ server-verified wallet identity before a token is minted.
 - Recipient, amount, chain, token, scope, and expiry are server-authoritative.
 - Settlement verifies the exact Base mainnet USDC transfer and atomically grants
   only the quoted scope.
+- Recurring settlement additionally requires a due, active agreement, matching
+  accepted plan revision, matching renewal period, and successful Privy action.
 - Retries are idempotent and return the existing durable outcome.
 - A plan purchase writes a channel grant; a content purchase writes a content
   entitlement; a Store purchase writes a Store order/entitlement. No settlement
@@ -276,7 +350,7 @@ only physical and digital items.
 
 ## Migration and Compatibility
 
-Migration is additive and reversible until the new resolver is verified:
+Migration is additive and uses a bounded dual-write rollback window:
 
 1. Create the new follow, plan, channel-grant, recurring-agreement, content
    policy, and content-entitlement records with RLS and constraints.
@@ -291,11 +365,21 @@ Migration is additive and reversible until the new resolver is verified:
    pins, and preserve orders/payment history. The existing Store-linked live
    resource must be migrated to a content offer or archived, never silently
    converted into a general digital good.
-7. Run the old and new resolver in comparison-only telemetry without exposing
+7. Patch the legacy resolver so it no longer consults Store entitlements, then
+   run the old and new resolver in comparison-only telemetry without exposing
    protected data. Any divergence fails the rollout gate.
-8. Switch token issuance and UI reads to the new model.
-9. Stop writes to legacy subscription/`paid_users` paths. Retain compatibility
-   reads only for a bounded rollback window, then remove them in a later cleanup.
+8. Switch token issuance and UI reads to the new model. For the bounded rollback
+   window, each new follow, channel grant/renewal, and content entitlement also
+   writes an access-only legacy mirror in the same transaction. Channel grants
+   mirror their actual expiry into `subscriptions`; content entitlements mirror
+   only into the exact resource's `paid_users`. New plan metadata remains solely
+   in the new model.
+9. Continuously compare resolver outcomes and reconciliation counts. A rollback
+   during this window switches reads to the already-patched legacy resolver;
+   the transactional mirrors ensure it sees post-cutover access grants.
+10. After the rollback window closes with zero unexplained divergence, declare
+   the old resolver ineligible for rollback, stop legacy mirror writes, and
+   remove compatibility paths in a later cleanup migration.
 
 No migration grants broader access than the source record proves. Ambiguous rows
 are quarantined for creator/admin review rather than defaulting to access.
@@ -316,6 +400,11 @@ are quarantined for creator/admin review rather than defaulting to access.
   protected URLs, delivery details, playback JWTs, or signed asset URLs.
 - Renewal workers use least-privilege provider credentials, bounded retries,
   idempotency keys, and auditable state transitions.
+- The Privy authorization key is stored in a managed production secret, rotated
+  independently of the app secret, and cannot update the user-owned policy.
+- Recurring mainnet preflight proves signer presence, policy ownership, exact
+  Base/USDC/amount/recipient restrictions, authorization expiry, cancellation,
+  and a sandboxed renewal before any recurring plan becomes purchasable.
 
 ## Failure and Recovery Behavior
 
