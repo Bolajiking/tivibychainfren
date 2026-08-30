@@ -67,8 +67,8 @@ A creator may publish any compatible combination of:
 - **One-time permanent**: one payment grants channel access with no expiry.
 - **One-time fixed duration**: one payment grants access for a creator-selected
   number of days and does not renew.
-- **Recurring monthly**: automatically renews every month.
-- **Recurring annual**: automatically renews every year.
+- **Recurring monthly**: automatically renews every 30 days.
+- **Recurring annual**: automatically renews every 365 days.
 
 The creator controls plan name, description, USDC price, availability, and—on
 fixed-duration plans—the duration. Prices are stored in integer USDC base units.
@@ -83,37 +83,46 @@ revision the member accepted. A creator cannot silently migrate it to a new
 revision. Moving an existing member to a different price or cadence requires
 new member consent. A creator may stop future renewal of a legacy revision only
 at a paid-term boundary with at least 30 days' notice; the member keeps access
-through the paid-through date.
+through the paid-through date. Changing the creator payout wallet also creates
+a new revision and requires member consent; an existing mandate never silently
+redirects to a new recipient.
 
-Recurring uses Privy offline actions on the user's self-custodial embedded
-wallet. During recurring checkout, the user adds Tivi's server authorization
-key as an additional signer with a user-owned override policy. The policy
-permits only Privy's `transfer` action and contains one rule for each active
-agreement: source asset `usdc`, source chain `base`, the exact accepted amount,
-the exact creator recipient, and an absolute authorization expiry. It does not
-permit arbitrary transactions, other assets, other chains, or other recipients.
-The policy is owned by the user, so Tivi's signer cannot widen it. Each policy
-authorization is bounded to at most 13 months; continuing beyond that horizon
-requires fresh member consent.
+Recurring uses Base Account Spend Permissions through Base's official Privy
+integration. The member connects or creates a Base Account as a verified linked
+payment instrument and approves an onchain permission for USDC on Base. The
+permission fixes the Tivi subscription-owner smart wallet as spender, the
+accepted plan amount as the maximum allowance per period, a 30-day or 365-day
+period, a start time, and an authorization end time. The onchain allowance
+resets each period, unused allowance does not roll over, and charges above the
+remaining allowance fail. The member can revoke the permission onchain.
 
-Renewals use the same Privy Transfer API as interactive payments, including its
-Base gas-in-USDC behavior. The server signs only the provider request through a
-managed P-256 authorization key; it never stores or receives the user's private
-key. The member may remove an agreement rule or revoke all delegated signers.
-If the configured Privy signer, user-owned override policy, managed key, or
-Transfer capability is unavailable, recurring plans remain hidden and blocked
-by mainnet preflight rather than falling back to manual 30-day payments under a
-recurring label.
+Tivi's backend executes due charges with Base's subscription API through a CDP
+subscription-owner smart wallet. Every charge supplies the server-stored
+subscription ID, expected payer, expected spender, exact accepted amount, and
+immutable accepted creator recipient. A configured paymaster covers renewal and
+revocation gas because an unattended charge cannot ask the viewer to approve a
+new gas payment. Tivi never receives the member's wallet key and cannot change
+the onchain permission's amount, period, payer, spender, start, or end.
+
+Each permission is bounded to at most 13 months. Continuing beyond that horizon
+requires fresh member consent. This creates an onchain worst-case ceiling of one
+accepted charge per period for the authorized periods, even if Tivi's backend
+credentials are compromised. If Base Account, the Spend Permission contract,
+CDP credentials, the owner smart wallet, or the paymaster is unavailable,
+recurring plans remain unavailable rather than falling back to manual payments
+under a recurring label. One-time payments continue using Tivi's existing Privy
+Transfer rail.
 
 ### Recurring lifecycle
 
-- A successful initial payment and signer-policy authorization activates the
+- A successful initial payment and confirmed Base Spend Permission activate the
   membership term. Neither alone is sufficient.
 - A worker claims due agreements using a database lock. Each renewal has a
   unique `(agreement_id, period_start)` record and a deterministic provider
-  idempotency key. Settlement independently verifies the Base USDC transaction,
-  payer, creator recipient, exact amount, and accepted plan revision before
-  extending access.
+  idempotency key. Before charging, the worker reads onchain permission status
+  and remaining spend. Settlement independently verifies the Base USDC
+  transaction, permission hash, payer, spender, creator recipient, exact amount,
+  and accepted plan revision before extending access.
 - A failed renewal begins a seven-day grace period during which access remains
   active. Retries are bounded and recorded; concurrent workers cannot create a
   second renewal for the same term.
@@ -123,9 +132,10 @@ recurring label.
   one-time content purchases, Store purchases, receipts, and history.
 - The member can cancel future renewal at any time; cancellation preserves
   access through the paid-through date. The server disables the agreement
-  immediately, then the signed wallet-policy update removes its transfer rule.
-  If other Tivi agreements remain, their rules are preserved. The member can
-  instead revoke all delegated signers, which stops every Tivi renewal.
+  immediately and submits Base's permission-revocation call; the UI confirms
+  cancellation only after onchain revocation is confirmed. If revocation is
+  temporarily unavailable, the agreement remains server-disabled and shows
+  `cancellation pending onchain` with retry and direct-wallet recovery.
 - The creator may archive a plan for new sales, but cannot retroactively erase a
   settled access term.
 
@@ -142,14 +152,20 @@ charges.
 - Buying another fixed-duration pass extends from the later of now or the
   current paid-through timestamp; fixed terms do not overlap.
 - Moving from fixed access to recurring queues the recurring agreement to begin
-  at the fixed paid-through timestamp. The UI shows the future start and no
-  renewal is collected before it.
+  at the fixed paid-through timestamp. If that timestamp is within 30 days, the
+  member creates a permission whose onchain start equals that timestamp. If it
+  is farther away, Tivi stores only the requested transition and asks for fresh
+  authorization within 30 days of the start; no active permission is created
+  prematurely and the transition cannot start without that consent.
 - Moving between monthly and annual cancels the old agreement's next renewal
   and queues the new revision at the existing paid-through timestamp. There is
   no proration in this release.
 - Buying permanent access cancels future renewal and grants permanent access
   after its one-time payment settles.
 - A content ticket or Store order never participates in these transition rules.
+
+No Spend Permission is created more than 30 days before its start. This queue
+horizon applies to every fixed-to-recurring and recurring-to-recurring change.
 
 ## Livestream and VOD Policies
 
@@ -229,6 +245,7 @@ tables remain server-only with row-level security and revoked direct writes.
 - one-time duration: fixed days or permanent
 - recurring interval: monthly or annual
 - integer USDC amount and timestamps
+- immutable accepted creator payout recipient on each published revision
 - database constraints reject contradictory billing fields
 
 ### `channel_access_grants`
@@ -242,15 +259,18 @@ tables remain server-only with row-level security and revoked direct writes.
 
 ### `recurring_payment_agreements`
 
-- member, plan revision, Privy wallet/signer/policy references, authorization
-  expiry, and state
+- canonical member wallet, verified Base Account payer, plan revision, immutable
+  creator payout recipient, Base subscription ID, permission hash, CDP spender,
+  allowance, period, start/end, authorization expiry, and state
 - next renewal time, last attempt, retry/grace state, cancellation state
-- no private key, seed phrase, unrestricted token, or raw wallet credential
+- no private key, seed phrase, CDP secret, unrestricted token, or raw wallet
+  credential
 
 ### `recurring_renewal_attempts`
 
 - agreement, period start/end, accepted amount and creator recipient
-- deterministic idempotency key, Privy action ID, transaction hash, state
+- deterministic idempotency key, Base/CDP charge ID, onchain permission hash,
+  transaction hash, and state
 - unique agreement/period and unique settled transaction constraints
 - timestamps and sanitized failure stage for bounded retry/reconciliation
 
@@ -279,12 +299,24 @@ not query Store entitlements.
 
 ## Authoritative Access Decision
 
-All protected playback token issuance uses one server-side resolver. Access is
-owned by the single canonical Privy embedded wallet that signed or funded the
-purchase. Linking another wallet to the same Privy user does not merge or share
-entitlements. Unlinking an external wallet has no effect. Moving ownership to a
-replacement embedded wallet requires a separate, authenticated, audited account
-recovery flow and never happens from an incidental linked-wallet change.
+All protected playback token issuance uses one server-side resolver. Every
+follow, grant, content entitlement, and Store order is owned by the single
+canonical Privy embedded wallet resolved from the verified Privy user. One-time
+and Store settlement reject any payer other than that canonical wallet.
+
+Recurring payment is the only exception to the payer rule: a Base Account may
+fund the membership only when Privy proves it is linked to the same authenticated
+user during permission creation. The agreement immutably stores both the Base
+Account payer and canonical entitlement owner, and every renewal rechecks that
+binding before extending the canonical owner's grant. An arbitrary client wallet
+or unrelated linked wallet cannot nominate an entitlement owner.
+
+Linking another wallet does not merge or share entitlements. Unlinking a payment
+instrument does not transfer access or cancel its onchain permission; it must be
+relinked to manage it in the viewer UI, while server-side cancellation remains
+available. Moving entitlement ownership to a replacement embedded wallet
+requires a separate, authenticated, audited account-recovery flow and never
+happens from an incidental linked-wallet change.
 
 For the canonical wallet and resource the resolver evaluates, in order:
 
@@ -313,7 +345,8 @@ server-verified wallet identity before a token is minted.
 - Settlement verifies the exact Base mainnet USDC transfer and atomically grants
   only the quoted scope.
 - Recurring settlement additionally requires a due, active agreement, matching
-  accepted plan revision, matching renewal period, and successful Privy action.
+  accepted plan revision, matching renewal period, active onchain permission,
+  sufficient remaining period allowance, and successful Base/CDP charge.
 - Retries are idempotent and return the existing durable outcome.
 - A plan purchase writes a channel grant; a content purchase writes a content
   entitlement; a Store purchase writes a Store order/entitlement. No settlement
@@ -340,6 +373,10 @@ only physical and digital items.
 
 - Following is a free, lightweight action.
 - A paid channel page shows only the creator's active access plans.
+- One-time checkout clearly uses the Tivi Privy embedded-wallet balance.
+  Recurring checkout clearly uses the linked Base Account balance and offers a
+  fund/transfer step when needed. The two balances remain separately labelled
+  and one can never overwrite or temporarily mask the other.
 - A locked content page explains whether membership, one-time purchase, or both
   can unlock it.
 - Existing owners see `Watch` or `Access purchase`, not another checkout.
@@ -370,14 +407,23 @@ Migration is additive and uses a bounded dual-write rollback window:
    protected data. Any divergence fails the rollout gate.
 8. Switch token issuance and UI reads to the new model. For the bounded rollback
    window, each new follow, channel grant/renewal, and content entitlement also
-   writes an access-only legacy mirror in the same transaction. Channel grants
-   mirror their actual expiry into `subscriptions`; content entitlements mirror
-   only into the exact resource's `paid_users`. New plan metadata remains solely
-   in the new model.
-9. Continuously compare resolver outcomes and reconciliation counts. A rollback
+   writes an access-only legacy mirror in the same transaction. Permanent
+   channel access mirrors as a paid, non-free subscription row with null expiry.
+   Fixed access mirrors its paid-through time. Recurring access mirrors its
+   effective access end: paid-through normally or grace-end while in grace.
+   Scheduled access receives no active mirror before its start. The patched
+   legacy resolver must filter out `view_mode = 'free'` rows explicitly.
+   Content entitlements mirror only into the exact resource's `paid_users`.
+   New plan metadata remains solely in the new model.
+9. When an event's canonical replay is created or replaced during the rollback
+   window, a reconciliation transaction adds every valid replay-included ticket
+   buyer to the new canonical replay's legacy `paid_users`. The former replay is
+   archived from token issuance, so retaining its historical array cannot widen
+   playable access.
+10. Continuously compare resolver outcomes and reconciliation counts. A rollback
    during this window switches reads to the already-patched legacy resolver;
    the transactional mirrors ensure it sees post-cutover access grants.
-10. After the rollback window closes with zero unexplained divergence, declare
+11. After the rollback window closes with zero unexplained divergence, declare
    the old resolver ineligible for rollback, stop legacy mirror writes, and
    remove compatibility paths in a later cleanup migration.
 
@@ -400,11 +446,14 @@ are quarantined for creator/admin review rather than defaulting to access.
   protected URLs, delivery details, playback JWTs, or signed asset URLs.
 - Renewal workers use least-privilege provider credentials, bounded retries,
   idempotency keys, and auditable state transitions.
-- The Privy authorization key is stored in a managed production secret, rotated
-  independently of the app secret, and cannot update the user-owned policy.
-- Recurring mainnet preflight proves signer presence, policy ownership, exact
-  Base/USDC/amount/recipient restrictions, authorization expiry, cancellation,
-  and a sandboxed renewal before any recurring plan becomes purchasable.
+- CDP API credentials and wallet secret are stored only in managed production
+  secrets and restricted to the dedicated subscription-owner wallet. Browser
+  requests can never supply a subscription ID, payer, spender, or recipient that
+  bypasses the server-stored agreement.
+- Recurring mainnet preflight proves the expected Base Account payer, CDP
+  spender, Base USDC token, period allowance, immutable recipient, permission
+  start/end, remaining spend, paymaster, cancellation, and a sandboxed renewal
+  before any recurring plan becomes purchasable.
 
 ## Failure and Recovery Behavior
 
@@ -443,6 +492,10 @@ prove that:
 - One-time permanent and fixed-duration plan validation and settlement.
 - Monthly and annual agreement creation, renewal, cancellation, failure, grace,
   recovery, and idempotency.
+- Onchain period allowance blocks a second full charge in the same period and
+  permission revocation blocks all later charges.
+- A verified linked Base Account payment creates access only for the same Privy
+  user's canonical embedded wallet; every other payer/owner combination fails.
 - Creator plan combinations, archival, revision binding, and price changes.
 - Exact Base USDC amount, destination, chain, and transaction uniqueness checks.
 
