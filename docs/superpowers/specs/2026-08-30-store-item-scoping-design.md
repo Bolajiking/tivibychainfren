@@ -52,7 +52,6 @@ The application may retain the broader historical `fulfillment_kind` database en
 - Reserve exactly one inventory unit during atomic settlement.
 - Create a physical order with the existing fulfilment lifecycle.
 - May allow repeat purchases when the creator explicitly enables them.
-- May be subscriber-only as a merchandising restriction.
 
 ### Digital items
 
@@ -60,9 +59,12 @@ The application may retain the broader historical `fulfillment_kind` database en
 - Always use unlimited inventory (`null`).
 - Never require delivery-address checkout.
 - Do not allow repeat purchases; an existing entitlement restores access.
-- May be subscriber-only as a merchandising restriction.
 - Create a durable order and non-expiring Store entitlement after settlement.
 - Must not point at a stream or VOD playback identifier.
+
+### Buyer eligibility
+
+Store items are available to all authenticated buyers. Subscriber-only gating is not part of Store commerce. Product create/edit APIs reject a truthy `subsOnly` or `subs_only` value, persist `subs_only = false`, and migrations clear that flag on existing Store products. Subscriber state is never consulted by Store availability, quotes, checkout, or settlement.
 
 ## Data Model
 
@@ -130,7 +132,7 @@ The add/edit sheet presents two explicit item cards:
 - **Physical item** — “Ship an item to the buyer.”
 - **Digital item** — “Deliver a file or external download after payment.”
 
-Shared fields are name, USDC price, description, product image, and subscriber-only restriction.
+Shared fields are name, USDC price, description, and product image. The Store form contains no subscriber-only control.
 
 Physical-only fields:
 
@@ -206,6 +208,7 @@ Implementation follows red-green-refactor. Tests cover:
 
 - Create/edit accepts physical and digital Store items.
 - Create/edit rejects membership, live, replay/stream references, contradictory inventory, and protected-field injection.
+- Create/edit rejects subscriber-only Store items, and Store purchase paths do not consult subscriber state.
 - Digital items require exactly one valid delivery source.
 - Uploaded asset attachment is owner-scoped and one-time.
 - Unsafe external targets are rejected.
