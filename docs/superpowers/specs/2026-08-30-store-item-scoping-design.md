@@ -90,10 +90,17 @@ Add a private `creator_digital_assets` table for files uploaded before a product
 
 ### Protected product delivery
 
-Reuse or migrate `product_private_resources` so its active Store meanings are unambiguous:
+Add a private, immutable `digital_delivery_resources` version table. Each row belongs to a creator and contains exactly one protected delivery target:
 
 - `download` references an attached `creator_digital_assets.id`.
 - `external` contains a normalized HTTPS URL.
+
+Rows are append-only for ordinary product management. Replacing a product's file or link creates a new delivery-resource row instead of overwriting the prior row.
+
+Reuse or migrate `product_private_resources` as the product's pointer to its current delivery-resource version:
+
+- A digital product points to one `digital_delivery_resources.id`.
+- A physical product has no protected delivery-resource pointer.
 
 The table remains inaccessible to public, anonymous, and ordinary authenticated database roles. Product creation/editing associates the protected resource through a server-only atomic function so a digital product cannot become active without a valid resource.
 
@@ -101,10 +108,12 @@ The table remains inaccessible to public, anonymous, and ordinary authenticated 
 
 Existing `orders` and `commerce_entitlements` remain the durable purchase records. New Store entitlements use only `physical` or `digital`.
 
-- Physical orders keep their delivery envelope and fulfilment state.
+- Every successful purchase creates a distinct order. Physical orders keep their delivery envelope and fulfilment state. Their order is the ownership and tracking record; a physical entitlement row may remain as an audit record, but it is never reused and never participates in repeat-purchase eligibility.
 - Digital orders have no delivery envelope or shipping state.
+- Digital settlement creates one non-expiring entitlement bound to both the order and the exact immutable `digital_delivery_resources.id` that was current in the quoted offer revision.
 - Archived product offers do not revoke settled digital entitlements.
-- Replacing a digital product resource affects future purchases only; each digital order stores or resolves the resource revision purchased so prior buyers retain the asset they bought.
+- Replacing a digital product resource increments the offer revision and affects future purchases only. Prior entitlements retain their original delivery-resource ID, so prior buyers retain the exact file or external link they bought.
+- `allow_repeat_purchase = true` bypasses the product/buyer uniqueness claim only for physical items. Each repeat purchase still creates its own order, delivery envelope, inventory reservation, and fulfilment lifecycle.
 
 ## Legacy Compatibility
 
@@ -144,7 +153,7 @@ Archived legacy content-access products are not displayed as active Store invent
 2. The server returns a quote bound to product ID, offer revision, destination, amount, and narrow Store kind.
 3. Physical checkout collects and encrypts delivery details before payment preparation. Digital checkout skips delivery details.
 4. The existing Base USDC payment flow submits the server-authoritative transfer.
-5. Settlement atomically validates the offer and payment, reserves physical inventory when required, creates the order, and grants the Store entitlement.
+5. Settlement atomically validates the offer and payment, reserves physical inventory when required, and creates a distinct order. It grants an access-bearing entitlement only for digital items; any physical entitlement retained for compatibility is an order-scoped audit record and has no access or duplicate-purchase meaning.
 6. The receipt shows physical order tracking or a digital `Access purchase` action.
 7. Retrying a settled transaction returns the durable prior outcome and never creates a second order or reserves inventory twice.
 
@@ -178,7 +187,7 @@ The live feature picker and VOD Store list read only active, available Store ite
 - Create/edit parsers accept only `physical` and `digital` Store kinds.
 - Direct attempts to submit `membership`, `live`, stream references, playback IDs, storage keys, or protected URLs in public fields fail closed.
 - Uploaded asset ownership is checked before attachment.
-- External links must normalize to HTTPS and must not target loopback, private, link-local, or metadata-service addresses. Redirect-time validation repeats this check to limit DNS rebinding and unsafe target changes.
+- External links must normalize to HTTPS and must not target loopback, private, link-local, or metadata-service addresses. Save-time and access-time validation resolve every A and AAAA answer and reject the link if any answer is non-public, if answers mix public and non-public addresses, or if resolution fails. The server never fetches the target; it issues a redirect only after the access-time check.
 - Quote and settlement independently reject non-Store fulfilment kinds.
 - Digital access endpoints authorize by current wallet token and order ownership, not by a client-provided wallet address.
 - Error logs contain opaque IDs and stages, not tokens, delivery PII, protected URLs, or signed download links.
@@ -207,8 +216,10 @@ Implementation follows red-green-refactor. Tests cover:
 - Active Store rows cannot use membership/live fulfilment.
 - Physical inventory remains atomic under parallel settlement.
 - Digital settlement grants one durable entitlement and no shipping state.
+- Repeatable physical purchases create independent orders and never collapse into or consult an earlier physical entitlement.
 - Duplicate digital purchase restores access rather than charging again.
 - Offer/resource revisions bind settlement to what the buyer approved.
+- Replacing a digital resource leaves earlier entitlements bound to their original immutable resource version.
 - Legacy archival preserves historical orders and removes active merchandising pins.
 
 ### Delivery and UI
