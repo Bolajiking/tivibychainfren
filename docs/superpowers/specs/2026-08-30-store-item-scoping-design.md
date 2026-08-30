@@ -1,7 +1,10 @@
 # Store Item Scoping and Digital Delivery Design
 
 **Date:** 2026-08-30  
-**Status:** Approved design, pending implementation planning
+**Status:** Superseded by `2026-08-30-unified-channel-content-commerce-access-design.md`
+
+This Store-specific design is retained as supporting detail. Its approved rules
+are incorporated into the unified channel, content, and commerce access design.
 
 ## Goal
 
