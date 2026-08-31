@@ -47,7 +47,9 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
   };
   const recovered = await transferRequest(token, { ...transfer, phase: "status" }, true);
   if (recovered.ok === true && typeof recovered.txHash === "string") return recovered.txHash;
-  if (recovered.error !== "transfer_not_found") throw new Error(recovered.error ?? "transfer_unavailable");
+  if (recovered.error !== "transfer_not_found" && recovered.error !== "transfer_create_recoverable") {
+    throw new Error(recovered.error ?? "transfer_unavailable");
+  }
   const prepared = await transferRequest(token, { ...transfer, phase: "prepare" });
   if (typeof prepared.payload !== "string" || typeof prepared.requestExpiry !== "number") {
     throw new Error(prepared.error ?? "wallet_authorization_failed");

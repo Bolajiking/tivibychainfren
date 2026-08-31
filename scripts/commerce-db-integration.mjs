@@ -114,11 +114,11 @@ END $payment_time_bounds_test$;
 DO $unlock_mode_test$
 DECLARE free_result jsonb; monthly_result jsonb; one_time_result jsonb;
 BEGIN
-  insert into videos (playback_id, creator_id, title, view_mode, amount)
+  insert into videos (playback_id, creator_id, title, view_mode, amount, one_time_price_usdc_units)
     values
-      ('free-video-test', '0x0000000000000000000000000000000000000002', 'Free video', 'free', 0),
-      ('monthly-video-test', '0x0000000000000000000000000000000000000002', 'Monthly video', 'monthly', 9),
-      ('one-time-video-test', '0x0000000000000000000000000000000000000002', 'One-time video', 'one-time', 7);
+      ('free-video-test', '0x0000000000000000000000000000000000000002', 'Free video', 'free', 0, 7000000),
+      ('monthly-video-test', '0x0000000000000000000000000000000000000002', 'Monthly video', 'monthly', 9, 7000000),
+      ('one-time-video-test', '0x0000000000000000000000000000000000000002', 'One-time video', 'one-time', 7, 7000000);
   insert into payment_intents (id, payer, moment, recipient, amount_usdc_units, resource_kind, resource_id)
     values
       ('00000000-0000-0000-0000-000000000026', '0x0000000000000000000000000000000000000003', 'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'free-video-test'),
@@ -134,6 +134,36 @@ BEGIN
     RAISE EXCEPTION 'non-one-time unlock wrote a ledger entry';
   END IF;
 END $unlock_mode_test$;
+DO $transfer_attempt_test$
+DECLARE first_attempt jsonb; follower_attempt jsonb; retry_attempt jsonb;
+BEGIN
+  first_attempt := reserve_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000005', 'stable-withdrawal-test', null,
+    '0x0000000000000000000000000000000000000006', 1000000, 'wallet-single-flight');
+  follower_attempt := reserve_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000005', 'stable-withdrawal-test', null,
+    '0x0000000000000000000000000000000000000006', 1000000, 'wallet-single-flight');
+  IF (first_attempt->>'owns_create')::boolean IS NOT TRUE
+    OR (follower_attempt->>'owns_create')::boolean IS NOT FALSE THEN
+    RAISE EXCEPTION 'transfer attempt single winner failed: %, %', first_attempt, follower_attempt;
+  END IF;
+  IF (SELECT count(*) FROM privy_transfer_actions
+      WHERE payer = '0x0000000000000000000000000000000000000005'
+        AND request_id = 'stable-withdrawal-test') <> 1 THEN
+    RAISE EXCEPTION 'transfer attempt single winner duplicated its durable identity';
+  END IF;
+
+  update privy_transfer_actions set create_lease_until = now() - interval '1 second'
+    where payer = '0x0000000000000000000000000000000000000005'
+      and request_id = 'stable-withdrawal-test';
+  retry_attempt := reserve_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000005', 'stable-withdrawal-test', null,
+    '0x0000000000000000000000000000000000000006', 1000000, 'wallet-single-flight');
+  IF (retry_attempt->>'owns_create')::boolean IS NOT TRUE
+    OR retry_attempt->>'request_id' <> first_attempt->>'request_id' THEN
+    RAISE EXCEPTION 'transfer attempt stable retry failed: %, %', first_attempt, retry_attempt;
+  END IF;
+END $transfer_attempt_test$;
 DO $subscription_renewal_test$
 DECLARE first_result jsonb; second_result jsonb; paid_through timestamptz;
 BEGIN
@@ -152,6 +182,12 @@ BEGIN
       and view_mode = 'monthly';
   IF paid_through < now() + interval '59 days' THEN
     RAISE EXCEPTION 'subscription renewal extension failed: %', paid_through;
+  END IF;
+  IF (SELECT count(*) FROM subscriptions
+      WHERE creator_id = '0x0000000000000000000000000000000000000002'
+        AND subscriber_address = '0x0000000000000000000000000000000000000004'
+        AND view_mode = 'monthly') <> 1 THEN
+    RAISE EXCEPTION 'subscription active row count was not canonical';
   END IF;
   IF (SELECT subscriber_count FROM creators WHERE creator_id = '0x0000000000000000000000000000000000000002') <> 1 THEN
     RAISE EXCEPTION 'subscription follower count incremented more than once';

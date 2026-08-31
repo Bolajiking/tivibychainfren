@@ -8,6 +8,7 @@ import { loadTsModule } from "./helpers/load-ts-module.mjs";
 const settlement = await loadTsModule(new URL("../src/lib/payment-settlement.ts", import.meta.url));
 const recovery = await loadTsModule(new URL("../src/lib/payment-recovery.ts", import.meta.url));
 const paymentSafetyMigration = new URL("../supabase/migrations/0023_payment_replay_and_retry_safety.sql", import.meta.url);
+const paymentSingleFlightMigration = new URL("../supabase/migrations/0024_payment_single_flight.sql", import.meta.url);
 
 const payer = "0x1111111111111111111111111111111111111111";
 const recipient = "0x2222222222222222222222222222222222222222";
@@ -212,14 +213,15 @@ test("one-time quotes and settlement stay bound to a resource that is still one-
   assert.match(playback, /\.eq\("view_mode",\s*"monthly"\)/);
 });
 
-test("duplicate monthly settlements serialize and extend paid-through without double-counting followers", async () => {
-  const sql = await readFile(paymentSafetyMigration, "utf8").catch(() => "");
+test("duplicate monthly settlements keep one canonical row and extend paid-through without double-counting followers", async () => {
+  const sql = await readFile(paymentSingleFlightMigration, "utf8").catch(() => "");
   const lock = sql.indexOf("pg_advisory_xact_lock");
-  const paidThrough = sql.indexOf("select expires_at into v_paid_through", lock);
-  const insert = sql.indexOf("insert into subscriptions", paidThrough);
-  assert.ok(lock >= 0 && paidThrough > lock && insert > paidThrough, "creator/payer renewal must serialize before reading paid-through");
-  assert.match(sql, /order by expires_at desc limit 1 for update/i);
-  assert.match(sql, /greatest\(now\(\),\s*coalesce\(v_paid_through,\s*now\(\)\)\)\s*\+\s*interval '30 days'/i);
+  const upsert = sql.indexOf("insert into subscriptions", lock);
+  assert.ok(lock >= 0 && upsert > lock, "creator/payer renewal must serialize before updating its canonical row");
+  assert.match(sql, /delete from subscriptions[\s\S]*view_mode\s*=\s*'monthly'/i);
+  assert.match(sql, /create unique index[\s\S]*lower\(creator_id\)[\s\S]*lower\(subscriber_address\)[\s\S]*where view_mode\s*=\s*'monthly'/i);
+  assert.match(sql, /on conflict\s*\(lower\(creator_id\),\s*lower\(subscriber_address\)\)[\s\S]*do update/i);
+  assert.match(sql, /expires_at\s*=\s*greatest\(now\(\),\s*coalesce\(subscriptions\.expires_at,\s*now\(\)\)\)\s*\+\s*interval '30 days'/i);
   assert.match(sql, /select exists\([\s\S]*expires_at is null or expires_at > now\(\)[\s\S]*into v_had_active_subscription/i);
   assert.match(sql, /if not v_had_active_subscription then[\s\S]*subscriber_count = subscriber_count \+ 1/i);
 });
@@ -253,22 +255,27 @@ test("Privy payments use the Transfer API required for USDC-paid gas", async () 
   assert.match(config, /gasSponsored:\s*false/);
 });
 
-test("a created Privy action is persisted before polling and recovered by status before another create", async () => {
+test("Privy submit reserves one payer-scoped attempt before create and replays the same provider identity after timeout", async () => {
   const route = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
   const payments = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
   const walletActions = await readFile(new URL("../src/lib/payments/wallet-actions.ts", import.meta.url), "utf8");
-  const sql = await readFile(paymentSafetyMigration, "utf8").catch(() => "");
+  const sql = await readFile(paymentSingleFlightMigration, "utf8").catch(() => "");
 
-  assert.match(sql, /create table if not exists privy_transfer_actions/i);
-  assert.match(sql, /primary key \(payer, request_id\)/i);
-  assert.match(sql, /revoke all on privy_transfer_actions from public, anon, authenticated/i);
+  assert.match(sql, /create or replace function reserve_privy_transfer_attempt/i);
+  assert.match(sql, /insert into privy_transfer_actions[\s\S]*on conflict \(payer, request_id\) do nothing/i);
+  assert.match(sql, /where payer = lower\(p_payer\)[\s\S]*and request_id = p_request_id[\s\S]*for update/i);
+  assert.match(sql, /create_lease_until[\s\S]*owns_create/i);
+  assert.match(sql, /revoke all on function reserve_privy_transfer_attempt[\s\S]*from public, anon, authenticated/i);
   assert.match(route, /phase\s*!==\s*"status"/);
   assert.match(route, /\.eq\("payer",\s*payer\)[\s\S]*\.eq\("request_id",\s*requestId\)/);
   assert.match(route, /transfer_request_conflict/);
   assert.match(route, /message\s*===\s*"transfer_request_conflict"[\s\S]*bad\("transfer_request_conflict",\s*409\)/);
-  const persist = route.indexOf("await persistTransferAction(");
-  const poll = route.indexOf("await pollTransferAction(", persist);
-  assert.ok(persist >= 0 && poll > persist, "action identity must be durable before polling can time out");
+  const reserve = route.indexOf("await reserveTransferAttempt(");
+  const create = route.indexOf("await fetch(transferUrl", reserve);
+  assert.ok(reserve >= 0 && create > reserve, "the durable attempt must be reserved before provider create");
+  assert.match(route, /if \(!attempt\.owns_create\)[\s\S]*recoverTransferAttempt/);
+  assert.match(route, /"privy-idempotency-key": requestId/g);
+  assert.match(sql, /provider_status[\s\S]*'creating'/i);
   assert.match(route, /transfer_pending/);
   assert.match(route, /actionId/);
 
