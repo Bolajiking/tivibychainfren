@@ -3,6 +3,17 @@ import type { SettlementRequestArgs, SettlementResponse } from "@/lib/payment-se
 
 export type PendingSettlement = SettlementRequestArgs;
 export const PENDING_PAYMENT_STORAGE_KEY = "tvinbio-pending-payment-v1";
+export const PENDING_PAYMENT_ACTION_STORAGE_KEY = "tvinbio-pending-payment-action-v1";
+export const PENDING_TRANSFER_STORAGE_KEY = "tvinbio-pending-transfer-v1";
+
+export type PendingPaymentAction = Omit<SettlementRequestArgs, "txHash"> & { paymentIntentId: string };
+
+export type PendingTransfer = {
+  requestId: string;
+  payer: string;
+  recipient: string;
+  amountUsd: number;
+};
 
 export type CommercePaymentClassification =
   | { kind: "settled" }
@@ -47,6 +58,78 @@ export function parsePendingPayment(value: string | null, payer: string): Pendin
     if (typeof parsed.paymentIntentId !== "string" || !parsed.paymentIntentId) return null;
     if (typeof parsed.recipient !== "string" || !Number.isFinite(parsed.amountUsd) || !(Number(parsed.amountUsd) > 0)) return null;
     return parsed as PendingSettlement;
+  } catch {
+    return null;
+  }
+}
+
+export function serializePendingPaymentAction(pending: PendingPaymentAction): string {
+  return JSON.stringify(pending);
+}
+
+export function savePendingPaymentAction(pending: PendingPaymentAction) {
+  if (typeof window !== "undefined") window.localStorage.setItem(PENDING_PAYMENT_ACTION_STORAGE_KEY, serializePendingPaymentAction(pending));
+}
+
+export function loadPendingPaymentAction(payer: string): PendingPaymentAction | null {
+  if (typeof window === "undefined") return null;
+  return parsePendingPaymentAction(window.localStorage.getItem(PENDING_PAYMENT_ACTION_STORAGE_KEY), payer);
+}
+
+export function clearPendingPaymentAction(paymentIntentId?: string) {
+  if (typeof window === "undefined") return;
+  if (paymentIntentId) {
+    const pending = parsePendingPaymentAction(window.localStorage.getItem(PENDING_PAYMENT_ACTION_STORAGE_KEY), "");
+    if (pending && pending.paymentIntentId !== paymentIntentId) return;
+  }
+  window.localStorage.removeItem(PENDING_PAYMENT_ACTION_STORAGE_KEY);
+}
+
+export function parsePendingPaymentAction(value: string | null, payer: string): PendingPaymentAction | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<PendingPaymentAction>;
+    if (!parsed || typeof parsed !== "object" || !isMoneyMoment(parsed.moment) || parsed.moment === "fund") return null;
+    if (typeof parsed.paymentIntentId !== "string" || !parsed.paymentIntentId) return null;
+    if (typeof parsed.payer !== "string" || (payer && parsed.payer.toLowerCase() !== payer.toLowerCase())) return null;
+    if (typeof parsed.recipient !== "string" || !Number.isFinite(parsed.amountUsd) || !(Number(parsed.amountUsd) > 0)) return null;
+    return parsed as PendingPaymentAction;
+  } catch {
+    return null;
+  }
+}
+
+export function serializePendingTransfer(pending: PendingTransfer): string {
+  return JSON.stringify(pending);
+}
+
+export function savePendingTransfer(pending: PendingTransfer) {
+  if (typeof window !== "undefined") window.localStorage.setItem(PENDING_TRANSFER_STORAGE_KEY, serializePendingTransfer(pending));
+}
+
+export function loadPendingTransfer(payer: string): PendingTransfer | null {
+  if (typeof window === "undefined") return null;
+  return parsePendingTransfer(window.localStorage.getItem(PENDING_TRANSFER_STORAGE_KEY), payer);
+}
+
+export function clearPendingTransfer(requestId?: string) {
+  if (typeof window === "undefined") return;
+  if (requestId) {
+    const pending = parsePendingTransfer(window.localStorage.getItem(PENDING_TRANSFER_STORAGE_KEY), "");
+    if (pending && pending.requestId !== requestId) return;
+  }
+  window.localStorage.removeItem(PENDING_TRANSFER_STORAGE_KEY);
+}
+
+export function parsePendingTransfer(value: string | null, payer: string): PendingTransfer | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<PendingTransfer>;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (typeof parsed.requestId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(parsed.requestId)) return null;
+    if (typeof parsed.payer !== "string" || (payer && parsed.payer.toLowerCase() !== payer.toLowerCase())) return null;
+    if (typeof parsed.recipient !== "string" || !Number.isFinite(parsed.amountUsd) || !(Number(parsed.amountUsd) > 0)) return null;
+    return parsed as PendingTransfer;
   } catch {
     return null;
   }

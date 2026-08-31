@@ -64,6 +64,7 @@ const EXPECTATIONS = [
   ["0022", "table", "payment_intents", null, "payer-bound payment quotes"],
   ["0022", "rpc", "settle_creator_payment", null, "atomic creator settlement"],
   ["0022", "rpc", "settle_commerce_intent", null, "intent-bound commerce settlement"],
+  ["0023", "table", "privy_transfer_actions", null, "durable transfer action recovery"],
 ];
 
 async function loadEnv() {

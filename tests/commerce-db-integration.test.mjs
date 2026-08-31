@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 
 const migration = new URL("../supabase/migrations/0020_unified_commerce.sql", import.meta.url);
 const atomicWritesMigration = new URL("../supabase/migrations/0021_atomic_creator_product_writes.sql", import.meta.url);
+const paymentSafetyMigration = new URL("../supabase/migrations/0023_payment_replay_and_retry_safety.sql", import.meta.url);
 
 test("unified commerce migration has the required transaction and privacy boundaries", async () => {
   const sql = await readFile(migration, "utf8");
@@ -108,4 +109,21 @@ test("atomic creator writes enforce the effective physical inventory invariant i
   assert.match(sql, /if v_product\.fulfillment_kind = 'physical' and \(v_product\.inventory is null or v_product\.inventory < 0\) then[\s\S]*raise exception 'physical inventory must be finite'/i);
   assert.ok(sql.indexOf("returning * into v_product") < sql.indexOf("physical inventory must be finite"), "the effective row must be checked after each insert/update");
   assert.match(sql, /if new\.product_type is distinct from old\.product_type[\s\S]*new\.fulfillment_kind is not distinct from old\.fulfillment_kind/i);
+});
+
+test("payment safety harness covers replay time, unlock mode, and duplicate subscription semantics", async () => {
+  const sql = await readFile(paymentSafetyMigration, "utf8");
+  const harness = await readFile(new URL("../scripts/commerce-db-integration.mjs", import.meta.url), "utf8");
+  assert.match(sql, /p_paid_at < v_intent\.created_at/i);
+  assert.match(sql, /resource_not_one_time/i);
+  assert.match(sql, /pg_advisory_xact_lock/i);
+  for (const scenario of [
+    "historical creator transfer",
+    "historical commerce transfer",
+    "free unlock rejection",
+    "monthly unlock rejection",
+    "one-time unlock success",
+    "subscription renewal extension",
+    "subscription follower count",
+  ]) assert.match(harness, new RegExp(scenario, "i"));
 });

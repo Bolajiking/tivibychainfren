@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { PrivyClient, formatRequestForAuthorizationSignature } from "@privy-io/node";
 import { NextResponse } from "next/server";
 import { formatUnits, isAddress } from "viem";
@@ -21,6 +20,25 @@ type IntentRow = {
   tx_hash: string | null;
 };
 
+type TransferActionRow = {
+  payer: string;
+  request_id: string;
+  payment_intent_id: string | null;
+  recipient: string;
+  amount_usdc_units: number;
+  wallet_id: string;
+  action_id: string;
+  provider_status: string;
+  tx_hash: string | null;
+};
+
+type ActionPollResult =
+  | { status: "succeeded"; txHash: string }
+  | { status: "failed"; error: string }
+  | { status: "pending" };
+
+type AdminDb = NonNullable<ReturnType<typeof supabaseAdmin>>;
+
 /**
  * Executes Base USDC through Privy's Transfer API. Privy's user-paid gas mode
  * is intentionally limited to this API; raw eth_sendTransaction calls still
@@ -33,7 +51,7 @@ export async function POST(req: Request) {
   const token = bearerToken(req);
   if (!token) return bad("missing_token", 401);
   const phase = optionalString(input.phase);
-  if (phase !== "prepare" && phase !== "submit") return bad("bad_phase");
+  if (phase !== "prepare" && phase !== "submit" && phase !== "status") return bad("bad_phase");
 
   let owner;
   try { owner = await requirePrivyUser(req); } catch (error) {
@@ -42,29 +60,32 @@ export async function POST(req: Request) {
 
   const payer = normalizeAddress(owner.walletAddress);
   const paymentIntentId = optionalString(input.paymentIntentId);
+  const db = supabaseAdmin();
+  if (!db) return bad("server_unconfigured", 503);
   let recipient: string;
   let amountUnits: number;
-  let idempotencyKey: string;
+  let requestId: string;
+  let intentExpiresAt: number | null = null;
 
   if (paymentIntentId) {
-    const db = supabaseAdmin();
-    if (!db) return bad("server_unconfigured", 503);
     const result = await db.from("payment_intents")
       .select("id,payer,recipient,amount_usdc_units,expires_at,settled_at,tx_hash")
       .eq("id", paymentIntentId).maybeSingle();
     if (result.error || !result.data) return bad("intent_not_found", 404);
     const intent = result.data as IntentRow;
     if (normalizeAddress(intent.payer) !== payer) return bad("intent_not_owned", 403);
-    if (intent.settled_at) return bad("intent_already_settled", 409);
-    if (new Date(intent.expires_at).getTime() <= Date.now()) return bad("intent_expired", 409);
+    if (intent.settled_at && phase !== "status") return bad("intent_already_settled", 409);
     recipient = normalizeAddress(intent.recipient);
     amountUnits = Number(intent.amount_usdc_units);
-    idempotencyKey = paymentIntentId;
+    requestId = paymentIntentId;
+    intentExpiresAt = new Date(intent.expires_at).getTime();
   } else {
     // Wallet withdrawals use the same rail but have no commerce intent.
     recipient = normalizeAddress(String(input.recipientAddress ?? ""));
     amountUnits = usdToUnits(input.amountUsd);
-    idempotencyKey = safeRequestId(input.requestId) ?? randomUUID();
+    const withdrawalRequestId = safeRequestId(input.requestId);
+    if (!withdrawalRequestId) return bad("missing_request_id");
+    requestId = withdrawalRequestId;
   }
 
   if (!isAddress(payer)) return bad("bad_payer");
@@ -86,6 +107,21 @@ export async function POST(req: Request) {
     const walletId = typeof wallet.id === "string" ? wallet.id : "";
     if (!walletId) return bad("wallet_not_managed", 403);
 
+    const existing = await findTransferAction(db, payer, requestId);
+    if (existing) {
+      if (normalizeAddress(existing.recipient) !== recipient
+        || Number(existing.amount_usdc_units) !== amountUnits
+        || existing.wallet_id !== walletId
+        || (existing.payment_intent_id ?? undefined) !== paymentIntentId) {
+        return bad("transfer_request_conflict", 409);
+      }
+      return recoverTransferAction(db, existing, appId, appSecret);
+    }
+    if (phase === "status") return bad("transfer_not_found", 404);
+    if (intentExpiresAt !== null && (!Number.isFinite(intentExpiresAt) || intentExpiresAt <= Date.now())) {
+      return bad("intent_expired", 409);
+    }
+
     const transferBody = {
       source: { asset: "usdc", amount: formatUnits(BigInt(amountUnits), 6), chain: "base" },
       destination: { address: recipient },
@@ -102,7 +138,7 @@ export async function POST(req: Request) {
       body: transferBody,
       headers: {
         "privy-app-id": appId,
-        "privy-idempotency-key": idempotencyKey,
+        "privy-idempotency-key": requestId,
         "privy-request-expiry": String(requestExpiry),
       },
     };
@@ -125,7 +161,7 @@ export async function POST(req: Request) {
         "content-type": "application/json",
         "privy-app-id": appId,
         "privy-authorization-signature": authorizationSignature,
-        "privy-idempotency-key": idempotencyKey,
+        "privy-idempotency-key": requestId,
         "privy-request-expiry": String(requestExpiry),
       },
       body: JSON.stringify(transferBody),
@@ -139,11 +175,15 @@ export async function POST(req: Request) {
     if (!actionId) return bad("transfer_unavailable", 502);
 
     transferStage = "action_status";
-    const txHash = await waitForTransactionHash({ walletId, actionId, appId, appSecret });
-    return NextResponse.json({ ok: true, txHash, actionId });
+    const stored = await persistTransferAction(db, {
+      payer, requestId, paymentIntentId, recipient, amountUnits, walletId, actionId,
+    });
+    return recoverTransferAction(db, stored, appId, appSecret);
   } catch (error) {
     logTransferFailure(transferStage, error);
     const message = error instanceof Error ? error.message : "";
+    if (message === "transfer_request_conflict") return bad("transfer_request_conflict", 409);
+    if (message === "transfer_recovery_unavailable") return bad("transfer_recovery_unavailable", 503);
     if (/insufficient/i.test(message)) return bad("insufficient_balance");
     if (/authorization|signature|jwt/i.test(message)) return bad("wallet_authorization_failed", 403);
     return bad("transfer_unavailable", 502);
@@ -169,7 +209,74 @@ function logTransferFailure(stage: string, value: unknown, status?: number) {
   });
 }
 
-async function waitForTransactionHash(args: { walletId: string; actionId: string; appId: string; appSecret: string }) {
+async function findTransferAction(db: AdminDb, payer: string, requestId: string): Promise<TransferActionRow | null> {
+  const result = await db.from("privy_transfer_actions")
+    .select("payer,request_id,payment_intent_id,recipient,amount_usdc_units,wallet_id,action_id,provider_status,tx_hash")
+    .eq("payer", payer)
+    .eq("request_id", requestId)
+    .maybeSingle();
+  if (result.error) throw new Error("transfer_recovery_unavailable");
+  return result.data ? result.data as TransferActionRow : null;
+}
+
+async function persistTransferAction(db: AdminDb, value: {
+  payer: string;
+  requestId: string;
+  paymentIntentId?: string;
+  recipient: string;
+  amountUnits: number;
+  walletId: string;
+  actionId: string;
+}): Promise<TransferActionRow> {
+  const inserted = await db.from("privy_transfer_actions").insert({
+    payer: value.payer,
+    request_id: value.requestId,
+    payment_intent_id: value.paymentIntentId ?? null,
+    recipient: value.recipient,
+    amount_usdc_units: value.amountUnits,
+    wallet_id: value.walletId,
+    action_id: value.actionId,
+    provider_status: "pending",
+  });
+  if (inserted.error) {
+    const raced = await findTransferAction(db, value.payer, value.requestId);
+    if (!raced) throw new Error("transfer_recovery_unavailable");
+    if (raced.action_id !== value.actionId
+      || normalizeAddress(raced.recipient) !== value.recipient
+      || Number(raced.amount_usdc_units) !== value.amountUnits
+      || raced.wallet_id !== value.walletId
+      || (raced.payment_intent_id ?? undefined) !== value.paymentIntentId) {
+      throw new Error("transfer_request_conflict");
+    }
+    return raced;
+  }
+  const stored = await findTransferAction(db, value.payer, value.requestId);
+  if (!stored) throw new Error("transfer_recovery_unavailable");
+  return stored;
+}
+
+async function recoverTransferAction(db: AdminDb, action: TransferActionRow, appId: string, appSecret: string) {
+  if (action.provider_status === "succeeded" && action.tx_hash) {
+    return NextResponse.json({ ok: true, txHash: action.tx_hash, actionId: action.action_id, status: "succeeded" });
+  }
+  const result = await pollTransferAction({ walletId: action.wallet_id, actionId: action.action_id, appId, appSecret });
+  const update = result.status === "succeeded"
+    ? { provider_status: result.status, tx_hash: result.txHash, updated_at: new Date().toISOString() }
+    : { provider_status: result.status, updated_at: new Date().toISOString() };
+  const saved = await db.from("privy_transfer_actions").update(update)
+    .eq("payer", action.payer)
+    .eq("request_id", action.request_id);
+  if (saved.error) throw new Error("transfer_recovery_unavailable");
+  if (result.status === "succeeded") {
+    return NextResponse.json({ ok: true, txHash: result.txHash, actionId: action.action_id, status: result.status });
+  }
+  if (result.status === "failed") {
+    return NextResponse.json({ ok: false, error: result.error, actionId: action.action_id, status: result.status }, { status: 409 });
+  }
+  return NextResponse.json({ ok: false, error: "transfer_pending", actionId: action.action_id, status: result.status }, { status: 202 });
+}
+
+async function pollTransferAction(args: { walletId: string; actionId: string; appId: string; appSecret: string }): Promise<ActionPollResult> {
   const deadline = Date.now() + ACTION_TIMEOUT_MS;
   const url = `${PRIVY_API}/v1/wallets/${encodeURIComponent(args.walletId)}/actions/${encodeURIComponent(args.actionId)}?include=steps`;
   while (Date.now() < deadline) {
@@ -182,14 +289,14 @@ async function waitForTransactionHash(args: { walletId: string; actionId: string
     if (action.status === "succeeded") {
       const hashes = actionHashes(action.steps);
       if (!hashes.length) throw new Error("transfer_hash_missing");
-      return hashes.at(-1)!;
+      return { status: "succeeded", txHash: hashes.at(-1)! };
     }
     if (action.status === "rejected" || action.status === "failed") {
-      throw new Error(providerError(action));
+      return { status: "failed", error: providerError(action) };
     }
     await delay(ACTION_POLL_MS);
   }
-  throw new Error("transfer_timeout");
+  return { status: "pending" };
 }
 
 function actionHashes(value: unknown): string[] {

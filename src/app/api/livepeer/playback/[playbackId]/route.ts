@@ -115,6 +115,7 @@ async function findSubscriptions(creatorId: string, walletAddresses: string[]): 
     .from("subscriptions")
     .select("subscriber_address,expires_at")
     .eq("creator_id", creatorId.toLowerCase())
+    .eq("view_mode", "monthly")
     .in("subscriber_address", walletAddresses.map((address) => address.toLowerCase()));
   return (data ?? []).map((row) => ({
     subscriberAddress: String(row.subscriber_address),

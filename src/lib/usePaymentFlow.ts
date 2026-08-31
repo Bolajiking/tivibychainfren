@@ -7,7 +7,15 @@ import { refreshBalance } from "@/lib/payments/refresh";
 import { useSession, type WalletTxKind } from "@/lib/store/session";
 import type { MoneyMoment, PaymentPhase } from "@/lib/types";
 import {
-  classifyCommercePaymentResult, clearPendingPayment, loadPendingPayment, savePendingPayment, type PendingSettlement,
+  classifyCommercePaymentResult,
+  clearPendingPayment,
+  clearPendingPaymentAction,
+  loadPendingPayment,
+  loadPendingPaymentAction,
+  savePendingPayment,
+  savePendingPaymentAction,
+  type PendingPaymentAction,
+  type PendingSettlement,
 } from "@/lib/payment-recovery";
 import type { CommerceSettlementOutcome } from "@/lib/commerce";
 
@@ -111,61 +119,74 @@ export function usePaymentFlow() {
           return null;
         }
       }
-      if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
-        setError("Enter a valid amount.");
-        return null;
-      }
-      if (moment !== "fund" && activeUser.balanceUsd < amountUsd) {
-        setError("insufficient_balance");
-        return null;
-      }
-
       try {
-        if (moment === "buy" && !product) throw new Error("bad_product");
-        const quote = await getPaymentQuote({
-          moment: moment as Exclude<MoneyMoment, "fund">,
-          walletAddress: activeUser.walletAddress,
-          amountUsd,
-          creatorId: recipient,
-          resource,
-          productId: product?.id,
-          checkoutSessionId,
-          message,
-          sender,
-        });
-        if (!quote.ok) throw new Error(quote.error);
-        const paymentRecipient = quote.destination;
-        const paymentAmount = quote.amountUsd;
-        // Never silently charge a server price that differs from the amount the
-        // viewer just approved on the checkout surface.
-        if (paymentAmount !== amountUsd) throw new Error("price_or_product_changed");
-        if (moment === "buy") {
-          // Only the quote's server-derived fulfilment kind can decide whether
-          // payment is allowed. Product fields in the browser are display-only.
-          const checkoutError = validateCommerceCheckout(quote, checkoutSessionId);
-          if (checkoutError) throw new Error(checkoutError);
+        const existingAction = loadPendingPaymentAction(activeUser.walletAddress);
+        let paymentAction: PendingPaymentAction;
+        if (existingAction) {
+          if (!samePaymentAction(existingAction, { moment, amountUsd, recipient, resource, product })) {
+            throw new Error("payment_pending");
+          }
+          paymentAction = existingAction;
+        } else {
+          if (!Number.isFinite(amountUsd) || amountUsd <= 0) throw new Error("bad_amount");
+          if (moment !== "fund" && activeUser.balanceUsd < amountUsd) throw new Error("insufficient_balance");
+          if (moment === "buy" && !product) throw new Error("bad_product");
+          const quote = await getPaymentQuote({
+            moment: moment as Exclude<MoneyMoment, "fund">,
+            walletAddress: activeUser.walletAddress,
+            amountUsd,
+            creatorId: recipient,
+            resource,
+            productId: product?.id,
+            checkoutSessionId,
+            message,
+            sender,
+          });
+          if (!quote.ok) throw new Error(quote.error);
+          const paymentRecipient = quote.destination;
+          const paymentAmount = quote.amountUsd;
+          // Never silently charge a server price that differs from the amount the
+          // viewer just approved on the checkout surface.
+          if (paymentAmount !== amountUsd) throw new Error("price_or_product_changed");
+          if (moment === "buy") {
+            // Only the quote's server-derived fulfilment kind can decide whether
+            // payment is allowed. Product fields in the browser are display-only.
+            const checkoutError = validateCommerceCheckout(quote, checkoutSessionId);
+            if (checkoutError) throw new Error(checkoutError);
+          }
+          if (activeUser.balanceUsd < paymentAmount) throw new Error("insufficient_balance");
+          paymentAction = {
+            moment,
+            paymentIntentId: quote.paymentIntentId,
+            payer: activeUser.walletAddress,
+            recipient: paymentRecipient,
+            amountUsd: paymentAmount,
+            resource,
+            product,
+            checkoutSessionId,
+            message,
+            sender,
+          };
         }
-        if (activeUser.balanceUsd < paymentAmount) throw new Error("insufficient_balance");
+        savePendingPaymentAction(paymentAction);
         setPhase("preparing");
         const txHash = await sendUsdcPayment({
-          payerAddress: activeUser.walletAddress,
-          recipientAddress: paymentRecipient,
-          amountUsd: paymentAmount,
-          paymentIntentId: quote.paymentIntentId,
+          payerAddress: paymentAction.payer,
+          recipientAddress: paymentAction.recipient,
+          amountUsd: paymentAction.amountUsd,
+          paymentIntentId: paymentAction.paymentIntentId,
         });
 
         setPhase("confirming");
         // Server verifies the transfer on-chain, then writes the DB state that
         // grants access / records the order. Mock mode short-circuits to true.
-        const settlement: PendingSettlement = {
-          moment, paymentIntentId: quote.paymentIntentId, txHash, payer: activeUser.walletAddress, recipient: paymentRecipient, amountUsd: paymentAmount,
-          resource, product, checkoutSessionId, message, sender,
-        };
+        const settlement: PendingSettlement = { ...paymentAction, txHash };
         // From this point onward the transfer is real. Preserve it before any
         // fallible settlement request so retries can never send USDC again.
         setPendingSettlement(settlement);
         savePendingPayment(settlement);
-        finishLocalPayment(settlement, product?.name, recipientName);
+        clearPendingPaymentAction(paymentAction.paymentIntentId);
+        finishLocalPayment(settlement, settlement.product?.name, recipientName);
         const settled = await settlePayment(settlement);
         const classification = classifyCommercePaymentResult(settled);
         if (classification.kind === "retryable") throw new Error(classification.error);
@@ -273,6 +294,17 @@ function paymentErrorMessage(code: string): string {
     default:
       return code || "Something went wrong. Try again.";
   }
+}
+
+function samePaymentAction(
+  pending: PendingPaymentAction,
+  requested: Pick<RunArgs, "moment" | "amountUsd" | "recipient" | "resource" | "product">,
+) {
+  if (pending.moment !== requested.moment || pending.amountUsd !== requested.amountUsd) return false;
+  if (requested.recipient && pending.recipient.toLowerCase() !== requested.recipient.toLowerCase()) return false;
+  if ((pending.resource?.kind ?? null) !== (requested.resource?.kind ?? null)) return false;
+  if ((pending.resource?.playbackId ?? null) !== (requested.resource?.playbackId ?? null)) return false;
+  return (pending.product?.id ?? null) === (requested.product?.id ?? null);
 }
 
 function txLabel(moment: MoneyMoment, productName?: string, name?: string): string {

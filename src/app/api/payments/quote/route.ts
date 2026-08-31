@@ -81,14 +81,14 @@ export async function POST(req: Request) {
     let videoUnavailable = false;
     let row;
     if (resource.kind === "video") {
-      row = await db.from("videos").select("creator_id,one_time_price_usdc_units,paid_users,disabled,status").eq("playback_id", resource.playbackId).maybeSingle();
+      row = await db.from("videos").select("creator_id,one_time_price_usdc_units,paid_users,view_mode,disabled,status").eq("playback_id", resource.playbackId).maybeSingle();
       videoUnavailable = row.data?.disabled === true || row.data?.status !== "ready";
     } else {
-      row = await db.from("streams").select("creator_id,one_time_price_usdc_units,paid_users").eq("playback_id", resource.playbackId).maybeSingle();
+      row = await db.from("streams").select("creator_id,one_time_price_usdc_units,paid_users,view_mode").eq("playback_id", resource.playbackId).maybeSingle();
     }
     const destination = normalizeAddress(String(row.data?.creator_id ?? ""));
     const units = Number(row.data?.one_time_price_usdc_units);
-    if (row.error || videoUnavailable || destination !== creatorId || !positiveUnits(units)) return bad("bad_resource");
+    if (row.error || videoUnavailable || row.data?.view_mode !== "one-time" || destination !== creatorId || !positiveUnits(units)) return bad("bad_resource");
     const paidUsers = Array.isArray(row.data?.paid_users) ? row.data.paid_users.map((value) => normalizeAddress(String(value))) : [];
     if (paidUsers.includes(payer)) return bad("duplicate_purchase");
     return insertIntent(db, { payer, moment, recipient: destination, units, resource });

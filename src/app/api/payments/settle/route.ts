@@ -19,6 +19,7 @@ type PaymentIntentRow = {
   product_id: string | null;
   checkout_session_id: string | null;
   offer_revision: number | null;
+  created_at: string;
   expires_at: string;
   settled_at: string | null;
   tx_hash: string | null;
@@ -49,7 +50,7 @@ export async function POST(req: Request) {
   const db = supabaseAdmin();
   if (!db) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
   const found = await db.from("payment_intents")
-    .select("id,payer,moment,recipient,amount_usdc_units,product_id,checkout_session_id,offer_revision,expires_at,settled_at,tx_hash")
+    .select("id,payer,moment,recipient,amount_usdc_units,product_id,checkout_session_id,offer_revision,created_at,expires_at,settled_at,tx_hash")
     .eq("id", paymentIntentId).maybeSingle();
   if (found.error || !found.data) return bad("intent_not_found", 404);
   const intent = found.data as PaymentIntentRow;
@@ -64,8 +65,11 @@ export async function POST(req: Request) {
     txHash, expectedSender: payer, expectedRecipient: recipient, expectedAmountUnits: BigInt(units),
   });
   if (!verified) return NextResponse.json({ ok: false, error: "tx_unverified" }, { status: 402 });
+  const createdAt = new Date(intent.created_at);
   const expiresAt = new Date(intent.expires_at);
-  if (!Number.isFinite(expiresAt.getTime()) || verified.blockTimestamp > expiresAt) return bad("intent_expired", 409);
+  if (!Number.isFinite(createdAt.getTime()) || !Number.isFinite(expiresAt.getTime())) return bad("invalid_payment_intent", 500);
+  if (verified.blockTimestamp < createdAt) return bad("tx_before_intent", 409);
+  if (verified.blockTimestamp > expiresAt) return bad("intent_expired", 409);
   const paidAt = verified.blockTimestamp.toISOString();
 
   if (moment === "buy") {

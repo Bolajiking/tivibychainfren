@@ -84,6 +84,79 @@ BEGIN
     RAISE EXCEPTION 'expired intent wrote a ledger entry';
   END IF;
 END $creator_payment_test$;
+DO $payment_time_bounds_test$
+DECLARE creator_result jsonb; commerce_result jsonb;
+BEGIN
+  insert into payment_intents (id, payer, moment, recipient, amount_usdc_units)
+    values ('00000000-0000-0000-0000-000000000024', '0x0000000000000000000000000000000000000001',
+      'tip', '0x0000000000000000000000000000000000000002', 1000000);
+  creator_result := settle_creator_payment(
+    '00000000-0000-0000-0000-000000000024', '0xhistorical-creator-payment-test', now() - interval '1 minute');
+  IF creator_result->>'outcome' <> 'tx_before_intent' THEN
+    RAISE EXCEPTION 'historical creator transfer settled: %', creator_result;
+  END IF;
+  IF EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash = '0xhistorical-creator-payment-test') THEN
+    RAISE EXCEPTION 'historical creator transfer wrote a ledger entry';
+  END IF;
+
+  insert into payment_intents (id, payer, moment, recipient, amount_usdc_units, product_id, offer_revision)
+    values ('00000000-0000-0000-0000-000000000025', '0x0000000000000000000000000000000000000001',
+      'buy', '0x0000000000000000000000000000000000000002', 1000000, 'missing-product', 1);
+  commerce_result := settle_commerce_intent(
+    '00000000-0000-0000-0000-000000000025', '0xhistorical-commerce-payment-test', now() - interval '1 minute');
+  IF commerce_result->>'outcome' <> 'tx_before_intent' THEN
+    RAISE EXCEPTION 'historical commerce transfer settled: %', commerce_result;
+  END IF;
+  IF EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash = '0xhistorical-commerce-payment-test') THEN
+    RAISE EXCEPTION 'historical commerce transfer wrote a ledger entry';
+  END IF;
+END $payment_time_bounds_test$;
+DO $unlock_mode_test$
+DECLARE free_result jsonb; monthly_result jsonb; one_time_result jsonb;
+BEGIN
+  insert into videos (playback_id, creator_id, title, view_mode, amount)
+    values
+      ('free-video-test', '0x0000000000000000000000000000000000000002', 'Free video', 'free', 0),
+      ('monthly-video-test', '0x0000000000000000000000000000000000000002', 'Monthly video', 'monthly', 9),
+      ('one-time-video-test', '0x0000000000000000000000000000000000000002', 'One-time video', 'one-time', 7);
+  insert into payment_intents (id, payer, moment, recipient, amount_usdc_units, resource_kind, resource_id)
+    values
+      ('00000000-0000-0000-0000-000000000026', '0x0000000000000000000000000000000000000003', 'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'free-video-test'),
+      ('00000000-0000-0000-0000-000000000027', '0x0000000000000000000000000000000000000003', 'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'monthly-video-test'),
+      ('00000000-0000-0000-0000-000000000028', '0x0000000000000000000000000000000000000003', 'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'one-time-video-test');
+  free_result := settle_creator_payment('00000000-0000-0000-0000-000000000026', '0xfree-unlock-test', now());
+  monthly_result := settle_creator_payment('00000000-0000-0000-0000-000000000027', '0xmonthly-unlock-test', now());
+  one_time_result := settle_creator_payment('00000000-0000-0000-0000-000000000028', '0xone-time-unlock-test', now());
+  IF free_result->>'outcome' <> 'resource_not_one_time' THEN RAISE EXCEPTION 'free unlock rejection failed: %', free_result; END IF;
+  IF monthly_result->>'outcome' <> 'resource_not_one_time' THEN RAISE EXCEPTION 'monthly unlock rejection failed: %', monthly_result; END IF;
+  IF one_time_result->>'outcome' <> 'settled' THEN RAISE EXCEPTION 'one-time unlock success failed: %', one_time_result; END IF;
+  IF EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash in ('0xfree-unlock-test', '0xmonthly-unlock-test')) THEN
+    RAISE EXCEPTION 'non-one-time unlock wrote a ledger entry';
+  END IF;
+END $unlock_mode_test$;
+DO $subscription_renewal_test$
+DECLARE first_result jsonb; second_result jsonb; paid_through timestamptz;
+BEGIN
+  insert into payment_intents (id, payer, moment, recipient, amount_usdc_units)
+    values
+      ('00000000-0000-0000-0000-000000000029', '0x0000000000000000000000000000000000000004', 'subscribe', '0x0000000000000000000000000000000000000002', 9000000),
+      ('00000000-0000-0000-0000-000000000030', '0x0000000000000000000000000000000000000004', 'subscribe', '0x0000000000000000000000000000000000000002', 9000000);
+  first_result := settle_creator_payment('00000000-0000-0000-0000-000000000029', '0xsubscription-renewal-one', now());
+  second_result := settle_creator_payment('00000000-0000-0000-0000-000000000030', '0xsubscription-renewal-two', now());
+  IF first_result->>'outcome' <> 'settled' OR second_result->>'outcome' <> 'settled' THEN
+    RAISE EXCEPTION 'subscription renewal settlement failed: %, %', first_result, second_result;
+  END IF;
+  select max(expires_at) into paid_through from subscriptions
+    where creator_id = '0x0000000000000000000000000000000000000002'
+      and subscriber_address = '0x0000000000000000000000000000000000000004'
+      and view_mode = 'monthly';
+  IF paid_through < now() + interval '59 days' THEN
+    RAISE EXCEPTION 'subscription renewal extension failed: %', paid_through;
+  END IF;
+  IF (SELECT subscriber_count FROM creators WHERE creator_id = '0x0000000000000000000000000000000000000002') <> 1 THEN
+    RAISE EXCEPTION 'subscription follower count incremented more than once';
+  END IF;
+END $subscription_renewal_test$;
 ROLLBACK;
 `;
 

@@ -7,6 +7,7 @@ import { loadTsModule } from "./helpers/load-ts-module.mjs";
 
 const settlement = await loadTsModule(new URL("../src/lib/payment-settlement.ts", import.meta.url));
 const recovery = await loadTsModule(new URL("../src/lib/payment-recovery.ts", import.meta.url));
+const paymentSafetyMigration = new URL("../supabase/migrations/0023_payment_replay_and_retry_safety.sql", import.meta.url);
 
 const payer = "0x1111111111111111111111111111111111111111";
 const recipient = "0x2222222222222222222222222222222222222222";
@@ -48,12 +49,39 @@ test("pending settlement survives serialization and stays bound to its payer", (
   assert.equal(recovery.parsePendingPayment("not-json", payer), null);
 });
 
+test("pending withdrawal identity survives retry and stays bound to its payer and request details", () => {
+  const pending = { requestId: "withdrawal-1", payer, recipient, amountUsd: 1.25 };
+  const encoded = recovery.serializePendingTransfer(pending);
+  assert.deepEqual(recovery.parsePendingTransfer(encoded, payer), pending);
+  assert.equal(recovery.parsePendingTransfer(encoded, recipient), null);
+  assert.equal(recovery.parsePendingTransfer(JSON.stringify({ ...pending, requestId: "bad id" }), payer), null);
+});
+
+test("pending commerce transfer preserves the original intent before a transaction hash exists", () => {
+  const pending = { moment: "unlock", paymentIntentId: "intent-1", payer, recipient, amountUsd: 7 };
+  const encoded = recovery.serializePendingPaymentAction(pending);
+  assert.deepEqual(recovery.parsePendingPaymentAction(encoded, payer), pending);
+  assert.equal(recovery.parsePendingPaymentAction(encoded, recipient), null);
+});
+
 test("every payment surface settles a persisted transaction before another send", async () => {
   const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
   const recovery = flow.indexOf("loadPendingPayment(activeUser.walletAddress)");
   const settle = flow.indexOf("settlePayment(existing)", recovery);
   const send = flow.indexOf("sendUsdcPayment({");
   assert.ok(recovery >= 0 && settle > recovery && send > settle);
+});
+
+test("payment retries recover the original transfer action before creating another quote", async () => {
+  const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
+  const load = flow.indexOf("loadPendingPaymentAction(activeUser.walletAddress)");
+  const quote = flow.indexOf("await getPaymentQuote({", load);
+  const save = flow.indexOf("savePendingPaymentAction(paymentAction)", load);
+  const send = flow.indexOf("sendUsdcPayment({", load);
+  const clear = flow.indexOf("clearPendingPaymentAction(paymentAction.paymentIntentId)", send);
+  assert.ok(load >= 0 && quote > load && save > load && send > save && clear > send);
+  assert.match(flow.slice(load, quote), /existingAction/);
+  assert.match(flow, /paymentIntentId:\s*paymentAction\.paymentIntentId/);
 });
 
 test("a changed server quote blocks the wallet send instead of silently charging a different amount", async () => {
@@ -132,7 +160,7 @@ test("server quote and settlement routes use payment intents instead of browser 
   assert.match(settle, /settle_creator_payment/);
   assert.doesNotMatch(settle, /expectedAmountUsd:\s*amountUsd/);
   assert.doesNotMatch(settle, /creator_id:\s*recipient/);
-  assert.match(quote, /paid_users,disabled,status/);
+  assert.match(quote, /paid_users,view_mode,disabled,status/);
   assert.match(quote, /row\.data\?\.disabled/);
   assert.match(quote, /inventory,allow_repeat_purchase/);
   assert.match(quote, /commerce_purchase_claims/);
@@ -159,6 +187,41 @@ test("settlement accepts a delayed retry only when the transfer itself was mined
   const route = await readFile(new URL("../src/app/api/payments/settle/route.ts", import.meta.url), "utf8");
   assert.match(route, /verified\.blockTimestamp/);
   assert.match(route, /p_paid_at/);
+});
+
+test("settlement rejects a transfer mined before the server created its intent", async () => {
+  const route = await readFile(new URL("../src/app/api/payments/settle/route.ts", import.meta.url), "utf8");
+  const sql = await readFile(paymentSafetyMigration, "utf8").catch(() => "");
+  assert.match(route, /created_at/);
+  assert.match(route, /verified\.blockTimestamp\s*<\s*createdAt/);
+  for (const name of ["settle_creator_payment", "settle_commerce_intent"]) {
+    const body = sql.match(new RegExp(`create or replace function ${name}[\\s\\S]*?\\$\\$;`, "i"))?.[0] ?? "";
+    assert.match(body, /p_paid_at\s*<\s*v_intent\.created_at/i, `${name} must independently reject historical transfers`);
+  }
+});
+
+test("one-time quotes and settlement stay bound to a resource that is still one-time", async () => {
+  const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
+  const sql = await readFile(paymentSafetyMigration, "utf8").catch(() => "");
+  const playback = await readFile(new URL("../src/app/api/livepeer/playback/[playbackId]/route.ts", import.meta.url), "utf8");
+  assert.match(quote, /one_time_price_usdc_units,paid_users,view_mode/);
+  assert.match(quote, /row\.data\?\.view_mode\s*!==\s*"one-time"/);
+  assert.match(sql, /select creator_id, view_mode[\s\S]*for update/i);
+  assert.match(sql, /v_resource_view_mode\s*<>\s*'one-time'/i);
+  assert.match(sql, /resource_not_one_time/i);
+  assert.match(playback, /\.eq\("view_mode",\s*"monthly"\)/);
+});
+
+test("duplicate monthly settlements serialize and extend paid-through without double-counting followers", async () => {
+  const sql = await readFile(paymentSafetyMigration, "utf8").catch(() => "");
+  const lock = sql.indexOf("pg_advisory_xact_lock");
+  const paidThrough = sql.indexOf("select expires_at into v_paid_through", lock);
+  const insert = sql.indexOf("insert into subscriptions", paidThrough);
+  assert.ok(lock >= 0 && paidThrough > lock && insert > paidThrough, "creator/payer renewal must serialize before reading paid-through");
+  assert.match(sql, /order by expires_at desc limit 1 for update/i);
+  assert.match(sql, /greatest\(now\(\),\s*coalesce\(v_paid_through,\s*now\(\)\)\)\s*\+\s*interval '30 days'/i);
+  assert.match(sql, /select exists\([\s\S]*expires_at is null or expires_at > now\(\)[\s\S]*into v_had_active_subscription/i);
+  assert.match(sql, /if not v_had_active_subscription then[\s\S]*subscriber_count = subscriber_count \+ 1/i);
 });
 
 test("the root provider mounts automatic pending-settlement recovery", async () => {
@@ -190,6 +253,34 @@ test("Privy payments use the Transfer API required for USDC-paid gas", async () 
   assert.match(config, /gasSponsored:\s*false/);
 });
 
+test("a created Privy action is persisted before polling and recovered by status before another create", async () => {
+  const route = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
+  const payments = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
+  const walletActions = await readFile(new URL("../src/lib/payments/wallet-actions.ts", import.meta.url), "utf8");
+  const sql = await readFile(paymentSafetyMigration, "utf8").catch(() => "");
+
+  assert.match(sql, /create table if not exists privy_transfer_actions/i);
+  assert.match(sql, /primary key \(payer, request_id\)/i);
+  assert.match(sql, /revoke all on privy_transfer_actions from public, anon, authenticated/i);
+  assert.match(route, /phase\s*!==\s*"status"/);
+  assert.match(route, /\.eq\("payer",\s*payer\)[\s\S]*\.eq\("request_id",\s*requestId\)/);
+  assert.match(route, /transfer_request_conflict/);
+  assert.match(route, /message\s*===\s*"transfer_request_conflict"[\s\S]*bad\("transfer_request_conflict",\s*409\)/);
+  const persist = route.indexOf("await persistTransferAction(");
+  const poll = route.indexOf("await pollTransferAction(", persist);
+  assert.ok(persist >= 0 && poll > persist, "action identity must be durable before polling can time out");
+  assert.match(route, /transfer_pending/);
+  assert.match(route, /actionId/);
+
+  const status = payments.indexOf('phase: "status"');
+  const prepare = payments.indexOf('phase: "prepare"');
+  assert.ok(status >= 0 && prepare > status, "client must recover the original action before preparing another");
+  assert.match(payments, /const requestId\s*=\s*args\.paymentIntentId\s*\?\?\s*args\.requestId/);
+  assert.match(walletActions, /loadPendingTransfer/);
+  assert.match(walletActions, /savePendingTransfer/);
+  assert.match(walletActions, /requestId:\s*pending\.requestId/);
+});
+
 test("failed USDC reads never masquerade as a real zero balance", async () => {
   const balance = await readFile(new URL("../src/lib/payments/balance.ts", import.meta.url), "utf8");
   assert.doesNotMatch(balance, /catch\s*\{[\s\S]*?return 0;/);
@@ -218,7 +309,7 @@ test("wallet balance effects do not loop after each balance write", async () => 
 
 test("production schema preflight covers unified commerce and payment intents", async () => {
   const preflight = await readFile(new URL("../scripts/schema-drift-check.mjs", import.meta.url), "utf8");
-  for (const name of ["payment_intents", "commerce_entitlements", "commerce_checkout_sessions", "settle_commerce_payment", "settle_creator_payment", "settle_commerce_intent"]) {
+  for (const name of ["payment_intents", "privy_transfer_actions", "commerce_entitlements", "commerce_checkout_sessions", "settle_commerce_payment", "settle_creator_payment", "settle_commerce_intent"]) {
     assert.match(preflight, new RegExp(name));
   }
 });

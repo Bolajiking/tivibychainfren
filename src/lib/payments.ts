@@ -16,6 +16,8 @@ interface SendUsdcArgs {
   amountUsd: number;
   /** Server-issued intent binds checkout destination and price. */
   paymentIntentId?: string;
+  /** Stable caller-owned identity for a withdrawal retry. */
+  requestId?: string;
 }
 
 export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
@@ -35,13 +37,17 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
   if (!token) throw new Error("unauthorized");
   if (!signer) throw new Error("wallet_authorization_failed");
 
+  const requestId = args.paymentIntentId ?? args.requestId ?? crypto.randomUUID();
   const transfer = {
     payerAddress,
     recipientAddress,
     amountUsd,
-    requestId: crypto.randomUUID(),
+    requestId,
     ...(args.paymentIntentId ? { paymentIntentId: args.paymentIntentId } : {}),
   };
+  const recovered = await transferRequest(token, { ...transfer, phase: "status" }, true);
+  if (recovered.ok === true && typeof recovered.txHash === "string") return recovered.txHash;
+  if (recovered.error !== "transfer_not_found") throw new Error(recovered.error ?? "transfer_unavailable");
   const prepared = await transferRequest(token, { ...transfer, phase: "prepare" });
   if (typeof prepared.payload !== "string" || typeof prepared.requestExpiry !== "number") {
     throw new Error(prepared.error ?? "wallet_authorization_failed");
@@ -67,15 +73,16 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
   return submitted.txHash;
 }
 
-type TransferResponse = { ok?: boolean; txHash?: string; payload?: string; requestExpiry?: number; error?: string };
-async function transferRequest(token: string, body: Record<string, unknown>): Promise<TransferResponse> {
+type TransferResponse = { ok?: boolean; txHash?: string; actionId?: string; status?: string; payload?: string; requestExpiry?: number; error?: string };
+async function transferRequest(token: string, body: Record<string, unknown>, acceptError = false): Promise<TransferResponse> {
   const response = await fetch("/api/payments/transfer", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
   });
   const value = await response.json().catch(() => null) as TransferResponse | null;
-  if (!response.ok || !value) throw new Error(value?.error ?? "transfer_unavailable");
+  if (!value) throw new Error("transfer_unavailable");
+  if (!response.ok && !acceptError) throw new Error(value.error ?? "transfer_unavailable");
   return value;
 }
 

@@ -5,6 +5,7 @@ import { useSession } from "@/lib/store/session";
 import { MOCK_MODE } from "@/lib/config";
 import { refreshBalance } from "@/lib/payments/refresh";
 import { sendUsdcPayment } from "@/lib/payments";
+import { clearPendingTransfer, loadPendingTransfer, savePendingTransfer, type PendingTransfer } from "@/lib/payment-recovery";
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -67,12 +68,33 @@ export async function withdrawToAddress(amountUsd: number, destination: string):
     return { ok: true };
   }
 
+  const saved = loadPendingTransfer(u.walletAddress);
+  if (saved && (saved.recipient.toLowerCase() !== destination.toLowerCase() || saved.amountUsd !== amountUsd)) {
+    return { ok: false, error: "A previous withdrawal is still processing." };
+  }
+  const pending: PendingTransfer = saved ?? {
+    requestId: crypto.randomUUID(),
+    payer: u.walletAddress,
+    recipient: destination,
+    amountUsd,
+  };
+  savePendingTransfer(pending);
   try {
-    const txHash = await sendUsdcPayment({ payerAddress: u.walletAddress, recipientAddress: destination, amountUsd });
+    const txHash = await sendUsdcPayment({
+      payerAddress: u.walletAddress,
+      recipientAddress: destination,
+      amountUsd,
+      requestId: pending.requestId,
+    });
+    clearPendingTransfer(pending.requestId);
     useSession.getState().addTransaction({ kind: "cashout", label: "Withdrawal", sub: shorten(destination), amountUsd: -amountUsd, txHash });
     await refreshBalance();
     return { ok: true, txHash };
-  } catch {
+  } catch (cause) {
+    const code = cause instanceof Error ? cause.message : "transfer_unavailable";
+    if (["transfer_rejected", "wallet_policy_rejected", "wallet_authorization_failed", "insufficient_balance"].includes(code)) {
+      clearPendingTransfer(pending.requestId);
+    }
     return { ok: false, error: "Withdrawal failed. Try again." };
   }
 }
