@@ -1,20 +1,27 @@
-import {
-  createPublicClient, http, parseUnits, decodeEventLog, erc20Abi, getAddress,
-} from "viem";
+import { createPublicClient, fallback, http, parseUnits } from "viem";
 import { base } from "viem/chains";
 import { config } from "@/lib/config";
+import { hasExactUsdcTransfer } from "@/lib/payment-settlement";
 
 /**
  * SERVER-ONLY on-chain trust gate. Confirms a USDC Transfer actually landed on
  * Base before we grant access or write an order. Checks: receipt success, token
  * = USDC contract, sender (when provided) matches the claiming payer, recipient
- * matches, amount ≥ expected. Returns false on any mismatch or RPC failure
+ * matches, amount equals the server quote. Returns false on any mismatch or RPC failure
  * (fail-closed). Binding `from` to the payer stops one wallet's real payment
- * from being claimed by a different wallet.
+ * from being claimed by a different wallet. The confirmed block timestamp is
+ * returned so a delayed settlement retry can prove that payment was mined
+ * while its server-issued quote was still valid.
  */
+const rpcUrls = [...new Set([
+  ...(process.env.BASE_RPC_URLS ?? "").split(",").map((value) => value.trim()).filter(Boolean),
+  process.env.BASE_RPC_URL?.trim(),
+  "https://mainnet.base.org",
+].filter((value): value is string => Boolean(value)))];
+
 const client = createPublicClient({
   chain: base,
-  transport: http(process.env.BASE_RPC_URL || "https://mainnet.base.org"),
+  transport: fallback(rpcUrls.map((url) => http(url))),
 });
 
 const isHash = (v: string) => /^0x[a-fA-F0-9]{64}$/.test(v);
@@ -23,39 +30,46 @@ const isAddr = (v: string) => /^0x[a-fA-F0-9]{40}$/.test(v);
 export async function verifyUsdcTransfer(opts: {
   txHash: string;
   expectedRecipient: string;
-  expectedAmountUsd: number;
+  expectedAmountUsd?: number;
+  expectedAmountUnits?: bigint;
   /** When set, the on-chain Transfer `from` must equal this address. */
   expectedSender?: string;
-}): Promise<boolean> {
-  const { txHash, expectedRecipient, expectedAmountUsd, expectedSender } = opts;
-  if (!isHash(txHash)) return false;
-  if (!isAddr(expectedRecipient)) return false;
-  if (expectedSender !== undefined && !isAddr(expectedSender)) return false;
+}): Promise<{ blockTimestamp: Date } | null> {
+  const { txHash, expectedRecipient, expectedAmountUsd, expectedAmountUnits, expectedSender } = opts;
+  if (!isHash(txHash)) return null;
+  if (!isAddr(expectedRecipient)) return null;
+  if (expectedSender !== undefined && !isAddr(expectedSender)) return null;
 
   try {
-    const receipt = await client.getTransactionReceipt({ hash: txHash as `0x${string}` });
-    if (receipt.status !== "success") return false;
-
-    const usdc = getAddress(config.payments.usdcContract);
-    const recipient = getAddress(expectedRecipient as `0x${string}`);
-    const sender = expectedSender ? getAddress(expectedSender as `0x${string}`) : null;
-    const want = parseUnits(expectedAmountUsd.toFixed(6), 6);
-
-    for (const log of receipt.logs) {
-      if (getAddress(log.address) !== usdc) continue;
-      try {
-        const ev = decodeEventLog({ abi: erc20Abi, data: log.data, topics: log.topics });
-        if (ev.eventName !== "Transfer") continue;
-        const { from, to, value } = ev.args as { from: `0x${string}`; to: `0x${string}`; value: bigint };
-        if (getAddress(to) !== recipient) continue;
-        if (sender && getAddress(from) !== sender) continue;
-        if (value >= want) return true;
-      } catch {
-        /* not a Transfer event — skip */
-      }
-    }
-    return false;
+    const confirmations = positiveInteger(process.env.PAYMENT_CONFIRMATIONS, 2);
+    const timeout = positiveInteger(process.env.PAYMENT_RECEIPT_TIMEOUT_MS, 120_000);
+    const receipt = await client.waitForTransactionReceipt({
+      hash: txHash as `0x${string}`,
+      confirmations,
+      timeout,
+    });
+    if (receipt.status !== "success") return null;
+    const want = expectedAmountUnits ?? (
+      typeof expectedAmountUsd === "number" && Number.isFinite(expectedAmountUsd) && expectedAmountUsd > 0
+        ? parseUnits(expectedAmountUsd.toFixed(6), 6)
+        : null
+    );
+    if (want === null || !expectedSender) return null;
+    if (!hasExactUsdcTransfer(receipt.logs, {
+      usdcContract: config.payments.usdcContract,
+      sender: expectedSender,
+      recipient: expectedRecipient,
+      amountUnits: want,
+    })) return null;
+    const block = await client.getBlock({ blockNumber: receipt.blockNumber });
+    const blockTimestamp = new Date(Number(block.timestamp) * 1000);
+    return Number.isFinite(blockTimestamp.getTime()) ? { blockTimestamp } : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function positiveInteger(value: string | undefined, fallback: number) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }

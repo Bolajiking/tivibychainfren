@@ -15,6 +15,7 @@ type FundWalletFn = (opts: { address: string; amountUsd: number }) => Promise<Fu
 
 let _sendTx: SendTxFn | null = null;
 let _getToken: (() => Promise<string | null>) | null = null;
+let _authorizationSigner: ((payload: Uint8Array) => Promise<string>) | null = null;
 let _fundWallet: FundWalletFn | null = null;
 
 export function registerSendTx(fn: SendTxFn | null) { _sendTx = fn; }
@@ -24,6 +25,9 @@ export function registerGetToken(fn: (() => Promise<string | null>) | null) { _g
 export async function getAccessToken(): Promise<string | null> {
   return _getToken ? _getToken() : null;
 }
+
+export function registerAuthorizationSigner(fn: ((payload: Uint8Array) => Promise<string>) | null) { _authorizationSigner = fn; }
+export function getAuthorizationSigner() { return _authorizationSigner; }
 
 /** Privy's managed funding flow (card / Apple Pay / external transfer). Null in mock mode. */
 export function registerFundWallet(fn: FundWalletFn | null) { _fundWallet = fn; }

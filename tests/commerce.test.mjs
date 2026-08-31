@@ -67,14 +67,14 @@ test("mock commerce settlement returns durable typed terminal outcomes", () => {
   assert.equal(commerceMock.settleMockCommercePayment({ txHash: "0xexpired", payer: buyer, productId: "physical", checkoutSessionId: "expired" }).outcome, "checkout_expired");
 });
 
-test("buy settlement adapter sends only identity and product id, then preserves typed failures", async () => {
+test("buy settlement adapter sends only intent and transaction identity, then preserves typed failures", async () => {
   const request = settlementAdapter.settlementRequest({
       moment: "buy", txHash: "0xtx", payer: "0x1111111111111111111111111111111111111111",
       recipient: "0x2222222222222222222222222222222222222222", amountUsd: 1,
       product: { id: "prod-1", name: "tampered", imageColor: "#fff" },
   });
   assert.deepEqual(request, {
-    moment: "buy", txHash: "0xtx", payer: "0x1111111111111111111111111111111111111111", product: { id: "prod-1" },
+    moment: "buy", txHash: "0xtx", payer: "0x1111111111111111111111111111111111111111",
   });
   assert.deepEqual(settlementAdapter.settlementResponse({ ok: false, outcome: "oversold", error: "oversold" }), {
     ok: false, error: "oversold", outcome: "oversold",
@@ -89,7 +89,7 @@ test("physical purchases require checkout before a wallet transfer can be prepar
 
 test("a client claiming digital cannot bypass a physical server quote before transfer", async () => {
   const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
-  const quoteIndex = flow.indexOf("getCommerceQuote(product.id, activeUser.walletAddress, checkoutSessionId)");
+  const quoteIndex = flow.indexOf("const quote = await getPaymentQuote({");
   const gateIndex = flow.indexOf("validateCommerceCheckout(quote, checkoutSessionId)");
   const sendIndex = flow.indexOf("sendUsdcPayment({");
   assert.ok(quoteIndex >= 0 && gateIndex > quoteIndex && sendIndex > gateIndex);

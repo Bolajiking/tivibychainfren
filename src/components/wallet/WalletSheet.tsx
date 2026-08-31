@@ -34,6 +34,7 @@ export function WalletSheet() {
   const [destination, setDestination] = useState("");
 
   const open = wallet !== "idle";
+  const walletAddress = user?.walletAddress;
 
   // Close the sheet after in-sheet navigation, such as switching personas.
   const pathname = usePathname();
@@ -47,17 +48,17 @@ export function WalletSheet() {
 
   // Pull the live on-chain balance whenever the wallet opens (no-op in mock).
   useEffect(() => {
-    if (open && user) void refreshBalance();
-  }, [open, user]);
+    if (open && walletAddress) void refreshBalance();
+  }, [open, walletAddress]);
 
   // Keep the balance fresh when the user returns to the tab (e.g. after an
   // onramp/offramp handoff completes in another window).
   useEffect(() => {
-    if (!user) return;
+    if (!walletAddress) return;
     const onFocus = () => void refreshBalance();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [user]);
+  }, [walletAddress]);
 
   const caps = paymentCapabilities();
 

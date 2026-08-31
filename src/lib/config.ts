@@ -16,7 +16,8 @@ export const config = {
     usdcContract: (process.env.NEXT_PUBLIC_BASE_USDC_CONTRACT ??
       "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913") as `0x${string}`,
     chainId: Number(process.env.NEXT_PUBLIC_BASE_CHAIN_ID ?? 8453),
-    gasSponsored: Boolean(process.env.PAYMASTER_URL),
+    // Privy dashboard is configured for users to pay Base gas in USDC.
+    gasSponsored: false,
     onramp: process.env.ONRAMP_PROVIDER ?? "",
   },
 } as const;

@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { usePrivy, useWallets, useCreateWallet } from "@privy-io/react-auth";
 import type { LinkedAccountWithMetadata } from "@privy-io/react-auth";
 import { useSession } from "@/lib/store/session";
-import { getUsdcBalance } from "@/lib/payments/balance";
+import { refreshBalance } from "@/lib/payments/refresh";
 import { normalizeAddress } from "@/lib/access";
 
 /**
@@ -24,7 +24,6 @@ export function SessionBridge() {
   const { wallets } = useWallets();
   const { createWallet } = useCreateWallet();
   const setUser = useSession((s) => s.setUser);
-  const setBalance = useSession((s) => s.setBalance);
   const logout = useSession((s) => s.logout);
   const provisioning = useRef(false);
 
@@ -66,12 +65,11 @@ export function SessionBridge() {
       (user.google?.email as string | undefined) ??
       `${primary.slice(0, 6)}…${primary.slice(-4)}`;
 
-    setUser({ walletAddress: primary, walletAddresses: all, displayName, balanceUsd: 0 });
-
-    let alive = true;
-    getUsdcBalance(primary).then((b) => { if (alive) setBalance(b); });
-    return () => { alive = false; };
-  }, [ready, authenticated, user, wallets, setUser, setBalance, logout, createWallet]);
+    const current = useSession.getState().user;
+    const balanceUsd = current?.walletAddress.toLowerCase() === primary ? current.balanceUsd : 0;
+    setUser({ walletAddress: primary, walletAddresses: all, displayName, balanceUsd });
+    void refreshBalance();
+  }, [ready, authenticated, user, wallets, setUser, logout, createWallet]);
 
   return null;
 }

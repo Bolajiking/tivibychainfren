@@ -1,40 +1,21 @@
-import { encodeFunctionData, erc20Abi, isAddress, parseUnits } from "viem";
-import { config, MOCK_MODE } from "@/lib/config";
-import { getSendTx, getAccessToken } from "@/lib/auth/privy-bridge";
+import { isAddress } from "viem";
+import { MOCK_MODE } from "@/lib/config";
+import { getAccessToken, getAuthorizationSigner } from "@/lib/auth/privy-bridge";
 import type { MoneyMoment } from "@/lib/types";
 import { settlementRequest, settlementResponse, type SettlementRequestArgs, type SettlementResponse } from "@/lib/payment-settlement";
 
 /**
  * The single ERC-20-transfer primitive. Every money moment funnels through it.
  *
- * In mock mode it simulates the on-chain hop. With a real Privy wallet you pass
- * a `sendTransaction` fn; gas is sponsored by a paymaster so the user never
- * needs ETH ("invisible crypto"). The encoded calldata below is exactly what
- * the production rail signs.
+ * In mock mode it simulates the on-chain hop. In real mode it calls Privy's
+ * Transfer API, the only Privy rail that supports user-paid gas in USDC.
  */
 interface SendUsdcArgs {
   payerAddress: string;
   recipientAddress: string;
   amountUsd: number;
-  /** Privy's wallet send fn. Omitted in mock mode. */
-  sendTransaction?: (tx: {
-    to: `0x${string}`;
-    data: `0x${string}`;
-    chainId: number;
-  }, opts: { address: string }) => Promise<string>;
-}
-
-function encodeUsdcTransfer(recipient: `0x${string}`, amountUsd: number) {
-  return {
-    to: config.payments.usdcContract,
-    chainId: config.payments.chainId,
-    data: encodeFunctionData({
-      abi: erc20Abi,
-      functionName: "transfer",
-      // USDC = 6 decimals
-      args: [recipient, parseUnits(amountUsd.toFixed(6), 6)],
-    }),
-  } as const;
+  /** Server-issued intent binds checkout destination and price. */
+  paymentIntentId?: string;
 }
 
 export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
@@ -43,21 +24,59 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
   if (!isAddress(payerAddress)) throw new Error("bad_payer");
   if (!isAddress(recipientAddress)) throw new Error("bad_recipient");
 
-  const tx = encodeUsdcTransfer(recipientAddress, amountUsd);
-
-  // Real rail: Privy signs (gas sponsored by paymaster when configured). The send
-  // fn is supplied either explicitly or via the Privy bridge.
-  const sendTransaction = args.sendTransaction ?? getSendTx() ?? undefined;
-  if (sendTransaction) {
-    return sendTransaction(tx, { address: payerAddress });
+  if (MOCK_MODE) {
+    await delay(900);
+    const rand = Math.random().toString(16).slice(2).padEnd(64, "0").slice(0, 64);
+    return `0x${rand}`;
   }
 
-  if (!MOCK_MODE) throw new Error("wallet_send_unavailable");
+  const token = await getAccessToken();
+  const signer = getAuthorizationSigner();
+  if (!token) throw new Error("unauthorized");
+  if (!signer) throw new Error("wallet_authorization_failed");
 
-  // Mock rail: simulate network latency + return a deterministic-looking hash.
-  await delay(900);
-  const rand = Math.random().toString(16).slice(2).padEnd(64, "0").slice(0, 64);
-  return `0x${rand}`;
+  const transfer = {
+    payerAddress,
+    recipientAddress,
+    amountUsd,
+    requestId: crypto.randomUUID(),
+    ...(args.paymentIntentId ? { paymentIntentId: args.paymentIntentId } : {}),
+  };
+  const prepared = await transferRequest(token, { ...transfer, phase: "prepare" });
+  if (typeof prepared.payload !== "string" || typeof prepared.requestExpiry !== "number") {
+    throw new Error(prepared.error ?? "wallet_authorization_failed");
+  }
+
+  let authorizationSignature: string;
+  try {
+    const payload = Uint8Array.from(atob(prepared.payload), (character) => character.charCodeAt(0));
+    authorizationSignature = await signer(payload);
+  } catch {
+    throw new Error("wallet_authorization_failed");
+  }
+
+  const submitted = await transferRequest(token, {
+    ...transfer,
+    phase: "submit",
+    requestExpiry: prepared.requestExpiry,
+    authorizationSignature,
+  });
+  if (submitted.ok !== true || typeof submitted.txHash !== "string") {
+    throw new Error(submitted.error ?? "transfer_unavailable");
+  }
+  return submitted.txHash;
+}
+
+type TransferResponse = { ok?: boolean; txHash?: string; payload?: string; requestExpiry?: number; error?: string };
+async function transferRequest(token: string, body: Record<string, unknown>): Promise<TransferResponse> {
+  const response = await fetch("/api/payments/transfer", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  const value = await response.json().catch(() => null) as TransferResponse | null;
+  if (!response.ok || !value) throw new Error(value?.error ?? "transfer_unavailable");
+  return value;
 }
 
 /** Payload the server settle route needs to grant access / record the order. */
@@ -65,29 +84,57 @@ type SettleArgs = SettlementRequestArgs;
 export type SettlePaymentResult = SettlementResponse;
 
 export type CommerceQuoteResult =
-  | { ok: true; destination: string; amountUsd: number; fulfillmentKind: string; offerRevision: number }
+  | { ok: true; paymentIntentId: string; destination: string; amountUsd: number; fulfillmentKind: string; offerRevision: number }
   | { ok: false; error: string };
 
-/** Fetches the narrowly-scoped, authenticated payment destination for a buy. */
-export async function getCommerceQuote(productId: string, walletAddress: string, checkoutSessionId?: string): Promise<CommerceQuoteResult> {
+export type PaymentQuoteArgs = {
+  moment: Exclude<MoneyMoment, "fund">;
+  walletAddress: string;
+  amountUsd?: number;
+  creatorId?: string;
+  resource?: { kind: "stream" | "video"; playbackId: string };
+  productId?: string;
+  checkoutSessionId?: string;
+  message?: string;
+  sender?: string;
+};
+
+/** Creates a short-lived, payer-bound server quote before any wallet transfer. */
+export async function getPaymentQuote(args: PaymentQuoteArgs): Promise<CommerceQuoteResult> {
   try {
     const token = await getAccessToken();
     const res = await fetch("/api/payments/quote", {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(MOCK_MODE ? { "x-tvinbio-wallet": walletAddress.toLowerCase() } : {}),
+        ...(MOCK_MODE ? { "x-tvinbio-wallet": args.walletAddress.toLowerCase() } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ productId, ...(checkoutSessionId ? { checkoutSessionId } : {}), ...(MOCK_MODE ? { walletAddress } : {}) }),
+      body: JSON.stringify({
+        moment: args.moment,
+        ...(args.amountUsd !== undefined ? { amountUsd: args.amountUsd } : {}),
+        ...(args.creatorId ? { creatorId: args.creatorId } : {}),
+        ...(args.resource ? { resource: args.resource } : {}),
+        ...(args.productId ? { productId: args.productId } : {}),
+        ...(args.checkoutSessionId ? { checkoutSessionId: args.checkoutSessionId } : {}),
+        ...(args.message ? { message: args.message } : {}),
+        ...(args.sender ? { sender: args.sender } : {}),
+        ...(MOCK_MODE ? { walletAddress: args.walletAddress } : {}),
+      }),
     });
     const json = await res.json().catch(() => null) as Record<string, unknown> | null;
     if (res.ok && json?.ok === true && typeof json.destination === "string" && typeof json.amountUsd === "number"
       && typeof json.fulfillmentKind === "string" && typeof json.offerRevision === "number") {
-      return { ok: true, destination: json.destination, amountUsd: json.amountUsd, fulfillmentKind: json.fulfillmentKind, offerRevision: json.offerRevision };
+      if (typeof json.paymentIntentId !== "string" || !json.paymentIntentId) return { ok: false, error: "quote_failed" };
+      return { ok: true, paymentIntentId: json.paymentIntentId, destination: json.destination, amountUsd: json.amountUsd, fulfillmentKind: json.fulfillmentKind, offerRevision: json.offerRevision };
     }
     return { ok: false, error: typeof json?.error === "string" ? json.error : "quote_failed" };
   } catch { return { ok: false, error: "quote_unreachable" }; }
+}
+
+/** Backward-compatible commerce wrapper used by checkout callers. */
+export function getCommerceQuote(productId: string, walletAddress: string, checkoutSessionId?: string) {
+  return getPaymentQuote({ moment: "buy", productId, walletAddress, checkoutSessionId });
 }
 
 /**

@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect } from "react";
-import { usePrivy, useSendTransaction, useFundWallet } from "@privy-io/react-auth";
+import { useAuthorizationSignature, usePrivy, useSendTransaction, useFundWallet } from "@privy-io/react-auth";
 import { base } from "viem/chains";
-import { registerSendTx, registerGetToken, registerFundWallet } from "@/lib/auth/privy-bridge";
+import { registerSendTx, registerGetToken, registerAuthorizationSigner, registerFundWallet } from "@/lib/auth/privy-bridge";
 
 /**
  * Registers Privy's wallet send fn + access-token getter + funding flow into the
@@ -13,13 +13,19 @@ import { registerSendTx, registerGetToken, registerFundWallet } from "@/lib/auth
  */
 export function PrivyBridge() {
   const { getAccessToken } = usePrivy();
+  const { generateAuthorizationSignature } = useAuthorizationSignature();
   const { sendTransaction } = useSendTransaction();
   const { fundWallet } = useFundWallet();
 
   useEffect(() => {
     registerGetToken(getAccessToken);
+    registerAuthorizationSigner(async (payload) => {
+      const result = await generateAuthorizationSignature(payload);
+      return result.signature;
+    });
     registerSendTx(async (tx, opts) => {
-      // Privy sponsors gas via the configured paymaster; user just confirms.
+      // Use the Privy dashboard's user-paid gas mode. On Base, the configured
+      // custom gas asset lets the viewer pay the network fee in USDC.
       const { hash } = await sendTransaction(
         { to: tx.to, data: tx.data, chainId: tx.chainId },
         { address: opts.address },
@@ -34,10 +40,11 @@ export function PrivyBridge() {
     });
     return () => {
       registerGetToken(null);
+      registerAuthorizationSigner(null);
       registerSendTx(null);
       registerFundWallet(null);
     };
-  }, [getAccessToken, sendTransaction, fundWallet]);
+  }, [getAccessToken, generateAuthorizationSignature, sendTransaction, fundWallet]);
 
   return null;
 }

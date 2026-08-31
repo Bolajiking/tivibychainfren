@@ -3,6 +3,8 @@ import type { MoneyMoment } from "@/lib/types";
 
 export interface SettlementRequestArgs {
   moment: MoneyMoment;
+  /** Server-issued, payer-bound quote. Required by every real payment. */
+  paymentIntentId?: string;
   txHash: string;
   payer: string;
   recipient: string;
@@ -19,14 +21,50 @@ export type SettlementResponse =
   | { ok: false; error: string; outcome?: Exclude<CommerceSettlementOutcome, "settled">; receiptRef?: string };
 
 export function settlementRequest(args: SettlementRequestArgs) {
-  if (args.moment !== "buy") return args;
   return {
-    moment: "buy" as const,
+    moment: args.moment,
+    ...(args.paymentIntentId ? { paymentIntentId: args.paymentIntentId } : {}),
     txHash: args.txHash,
     payer: args.payer,
-    product: args.product ? { id: args.product.id } : undefined,
-    ...(args.checkoutSessionId ? { checkoutSessionId: args.checkoutSessionId } : {}),
   };
+}
+
+type TransferLog = { address: string; topics: readonly string[]; data: string };
+
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+/** Matches one exact ERC-20 Transfer without depending on a permissive decoder. */
+export function hasExactUsdcTransfer(
+  logs: readonly TransferLog[],
+  expected: { usdcContract: string; sender: string; recipient: string; amountUnits: bigint },
+): boolean {
+  const contract = expected.usdcContract.toLowerCase();
+  const sender = addressTopic(expected.sender);
+  const recipient = addressTopic(expected.recipient);
+  return logs.some((log) => {
+    if (log.address.toLowerCase() !== contract || log.topics.length < 3) return false;
+    if (log.topics[0]?.toLowerCase() !== TRANSFER_TOPIC) return false;
+    if (log.topics[1]?.toLowerCase() !== sender || log.topics[2]?.toLowerCase() !== recipient) return false;
+    try { return BigInt(log.data) === expected.amountUnits; } catch { return false; }
+  });
+}
+
+function addressTopic(address: string): string {
+  return `0x${address.toLowerCase().replace(/^0x/, "").padStart(64, "0")}`;
+}
+
+export function mockPaymentIntentId(moment: string, subject: string, checkoutSessionId?: string): string {
+  return ["mock-intent", moment, encodeURIComponent(subject), encodeURIComponent(checkoutSessionId ?? "")].join("|");
+}
+
+export function parseMockPaymentIntentId(value: string): { moment: string; subject: string; checkoutSessionId?: string } | null {
+  const [prefix, moment, encodedSubject, encodedCheckout, ...extra] = value.split("|");
+  if (prefix !== "mock-intent" || !moment || !encodedSubject || extra.length) return null;
+  try {
+    const subject = decodeURIComponent(encodedSubject);
+    const checkoutSessionId = decodeURIComponent(encodedCheckout ?? "");
+    return { moment, subject, ...(checkoutSessionId ? { checkoutSessionId } : {}) };
+  } catch { return null; }
 }
 
 export function settlementResponse(value: unknown): SettlementResponse {

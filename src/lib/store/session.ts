@@ -145,7 +145,7 @@ export const useSession = create<SessionState>()(
       setPersona: (persona) => set((s) => ({ persona: persona === "owner" && !s.creator ? "fan" : persona })),
 
       setBalance: (usd) =>
-        set((s) => (s.user ? { user: { ...s.user, balanceUsd: usd } } : s)),
+        set((s) => (!s.user || s.user.balanceUsd === usd ? s : { user: { ...s.user, balanceUsd: usd } })),
 
       // Full reset on sign-out — no identity, persona, follow, or money history leaks to the next user.
       logout: () => set({ user: null, subscribedTo: [], subscriptions: [], unlocked: [], creator: null, persona: "fan", transactions: [] }),

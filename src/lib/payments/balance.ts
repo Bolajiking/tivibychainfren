@@ -4,8 +4,9 @@ import { config } from "@/lib/config";
 
 /**
  * Read a wallet's real USDC balance on Base. Powers the "your balance" mental
- * model (framed in dollars). Falls back to 0 on any RPC hiccup so the UI never
- * dead-ends. USDC has 6 decimals.
+ * model (framed in dollars). RPC failures must reject: zero is a valid on-chain
+ * balance, so treating a failed read as zero would erase a previously verified
+ * balance in the UI. USDC has 6 decimals.
  */
 const client = createPublicClient({
   chain: base,
@@ -21,7 +22,7 @@ export async function getUsdcBalance(address: string): Promise<number> {
       args: [address as `0x${string}`],
     });
     return Number(formatUnits(raw, 6));
-  } catch {
-    return 0;
+  } catch (error) {
+    throw new Error("USDC balance read failed", { cause: error });
   }
 }

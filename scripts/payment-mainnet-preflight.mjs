@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+/** Read-only launch gate for Base USDC payments. Never creates or sends a transaction. */
+import { readFile } from "node:fs/promises";
+
+await loadLocalEnv();
+
+const rpcUrl = process.env.BASE_RPC_URL;
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const usdc = (process.env.NEXT_PUBLIC_BASE_USDC_CONTRACT ?? "").toLowerCase();
+const configuredChain = Number(process.env.NEXT_PUBLIC_BASE_CHAIN_ID);
+const PAYMENT_CONFIRMATIONS = positiveInteger(process.env.PAYMENT_CONFIRMATIONS, 2);
+
+for (const [name, value] of Object.entries({ BASE_RPC_URL: rpcUrl, NEXT_PUBLIC_SUPABASE_URL: supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: serviceKey, NEXT_PUBLIC_BASE_USDC_CONTRACT: usdc })) {
+  if (!value) fail(`${name} is missing`);
+}
+if (configuredChain !== 8453) fail(`configured chain is ${configuredChain}, expected Base mainnet 8453`);
+if (!/^0x[a-f0-9]{40}$/.test(usdc)) fail("USDC contract is malformed");
+
+const chainId = Number(BigInt(await rpc("eth_chainId", [])));
+if (chainId !== 8453) fail(`RPC returned chain ${chainId}, expected 8453`);
+const code = await rpc("eth_getCode", [usdc, "latest"]);
+if (code === "0x") fail("configured USDC address has no contract code");
+const decimals = Number(BigInt(await rpc("eth_call", [{ to: usdc, data: "0x313ce567" }, "latest"])));
+if (decimals !== 6) fail(`configured token has ${decimals} decimals, expected 6`);
+ok("Base mainnet RPC and 6-decimal USDC contract");
+
+const schemaResponse = await fetch(`${supabaseUrl}/rest/v1/`, {
+  headers: { apikey: serviceKey, authorization: `Bearer ${serviceKey}`, accept: "application/openapi+json" },
+});
+if (!schemaResponse.ok) fail(`Supabase schema request failed (${schemaResponse.status})`);
+const schema = await schemaResponse.json();
+for (const table of ["payment_intents", "commerce_checkout_sessions", "commerce_entitlements", "commerce_purchase_claims", "order_delivery_envelopes"]) {
+  if (!schema.paths?.[`/${table}`]) fail(`production schema is missing table ${table}`);
+}
+for (const procedure of ["settle_commerce_payment", "settle_creator_payment", "settle_commerce_intent"]) {
+  if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
+}
+ok("production payment schema and atomic settlement procedures");
+
+const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
+const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
+if (!paymentSource.includes("/api/payments/transfer")) fail("payments do not use Privy's Transfer API");
+if (/encodeFunctionData|erc20Abi|eth_sendTransaction/.test(paymentSource)) fail("payments still construct a raw EVM transfer");
+if (!transferSource.includes('asset: "usdc"') || !transferSource.includes('chain: "base"')) fail("Transfer API is not bound to Base USDC");
+if (!paymentSource.includes("getAuthorizationSigner") || !paymentSource.includes('phase: "prepare"') || !paymentSource.includes('phase: "submit"')) fail("payments do not use Privy's client authorization-signature flow");
+if (!transferSource.includes("formatRequestForAuthorizationSignature") || !transferSource.includes("authorizationSignature")) fail("Transfer API does not bind and submit the user's authorization signature");
+if (/user_jwts|x-privy-user-jwt/.test(transferSource)) fail("Transfer API still depends on unavailable user JWT exchange");
+if (transferSource.includes("sponsor: true")) fail("wallet transactions still force app sponsorship");
+ok("wallet requests use Privy's Base USDC Transfer API for user-paid gas");
+
+const canaryHash = process.env.MAINNET_CANARY_TX_HASH?.toLowerCase();
+if (canaryHash) await verifyCanary(canaryHash);
+else console.log("  pending  optional real-money canary (set MAINNET_CANARY_TX_HASH and its expected sender/recipient/amount)");
+
+console.log("\nPayment mainnet preflight passed.");
+
+async function verifyCanary(txHash) {
+  const sender = process.env.MAINNET_CANARY_SENDER?.toLowerCase();
+  const recipient = process.env.MAINNET_CANARY_RECIPIENT?.toLowerCase();
+  const amount = Number(process.env.MAINNET_CANARY_AMOUNT_USDC);
+  if (!/^0x[a-f0-9]{64}$/.test(txHash) || !/^0x[a-f0-9]{40}$/.test(sender ?? "") || !/^0x[a-f0-9]{40}$/.test(recipient ?? "")) fail("canary transaction expectations are incomplete");
+  if (!Number.isFinite(amount) || amount <= 0 || amount !== Number(amount.toFixed(6))) fail("canary amount must be positive USDC with at most 6 decimals");
+  const receipt = await rpc("eth_getTransactionReceipt", [txHash]);
+  if (!receipt || receipt.status !== "0x1") fail("canary transaction is missing or failed");
+  const currentBlock = BigInt(await rpc("eth_blockNumber", []));
+  const confirmations = currentBlock - BigInt(receipt.blockNumber) + 1n;
+  if (confirmations < BigInt(PAYMENT_CONFIRMATIONS)) fail(`canary has ${confirmations} confirmations, expected ${PAYMENT_CONFIRMATIONS}`);
+  const transferTopic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+  const senderTopic = addressTopic(sender);
+  const recipientTopic = addressTopic(recipient);
+  const units = BigInt(Math.round(amount * 1_000_000));
+  const matched = receipt.logs.some((log) => log.address?.toLowerCase() === usdc
+    && log.topics?.[0]?.toLowerCase() === transferTopic
+    && log.topics?.[1]?.toLowerCase() === senderTopic
+    && log.topics?.[2]?.toLowerCase() === recipientTopic
+    && BigInt(log.data) === units);
+  if (!matched) fail("canary receipt does not contain the exact expected USDC transfer");
+  ok(`real-money canary receipt (${confirmations} confirmations)`);
+}
+
+async function rpc(method, params) {
+  const response = await fetch(rpcUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  if (!response.ok) fail(`RPC ${method} failed (${response.status})`);
+  const json = await response.json();
+  if (json.error) fail(`RPC ${method} failed: ${json.error.message}`);
+  return json.result;
+}
+
+async function loadLocalEnv() {
+  for (const relative of ["../.env.local", "../../.env.local", "../../../.env.local"]) {
+    try {
+      const raw = await readFile(new URL(relative, import.meta.url), "utf8");
+      for (const line of raw.split("\n")) {
+        const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
+        if (!match || process.env[match[1]]) continue;
+        process.env[match[1]] = match[2].replace(/^["']|["']$/g, "");
+      }
+      return;
+    } catch { /* try the next repo/worktree location */ }
+  }
+}
+
+function addressTopic(address) { return `0x${address.replace(/^0x/, "").padStart(64, "0")}`; }
+function positiveInteger(value, fallback) { const number = Number(value); return Number.isSafeInteger(number) && number > 0 ? number : fallback; }
+function ok(message) { console.log(`  ok       ${message}`); }
+function fail(message) { console.error(`\nPayment mainnet preflight failed: ${message}`); process.exit(1); }

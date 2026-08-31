@@ -7,6 +7,7 @@ import { Toaster } from "sonner";
 import { AuthProvider } from "@/lib/auth/PrivyProvider";
 import { CreatorHydrator } from "@/lib/auth/CreatorHydrator";
 import { ServiceWorkerRegistrar } from "@/components/pwa/ServiceWorkerRegistrar";
+import { PaymentRecoveryBridge } from "@/lib/payments/PaymentRecoveryBridge";
 
 // The wallet pulls in viem — load it lazily so it never weighs down first
 // paint of any page. It renders nothing until the user opens the wallet.
@@ -38,6 +39,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <AuthProvider>
         <CreatorHydrator />
         <ServiceWorkerRegistrar />
+        <PaymentRecoveryBridge />
         {children}
         <DeferredWalletSheet />
       </AuthProvider>

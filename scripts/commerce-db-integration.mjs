@@ -51,6 +51,39 @@ BEGIN
   IF replay_result->>'outcome' <> first_result->>'outcome' THEN RAISE EXCEPTION 'settlement replay was not durable'; END IF;
   IF NOT EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash = '0xcommerce-db-test') THEN RAISE EXCEPTION 'settlement ledger was not written'; END IF;
 END $commerce_test$;
+DO $creator_payment_test$
+DECLARE first_result jsonb; replay_result jsonb; expired_result jsonb;
+BEGIN
+  insert into creators (creator_id, username, display_name)
+    values ('0x0000000000000000000000000000000000000002', 'payment-test', 'Payment Test');
+  insert into videos (playback_id, creator_id, title, view_mode, amount)
+    values ('paid-video-test', '0x0000000000000000000000000000000000000002', 'Paid video', 'one-time', 7);
+  insert into payment_intents (id, payer, moment, recipient, amount_usdc_units, resource_kind, resource_id)
+    values ('00000000-0000-0000-0000-000000000022', '0x0000000000000000000000000000000000000001',
+      'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'paid-video-test');
+  first_result := settle_creator_payment('00000000-0000-0000-0000-000000000022', '0xcreator-payment-test', now());
+  replay_result := settle_creator_payment('00000000-0000-0000-0000-000000000022', '0xcreator-payment-test', now());
+  IF first_result->>'outcome' <> 'settled' THEN RAISE EXCEPTION 'creator settlement failed: %', first_result; END IF;
+  IF replay_result->>'outcome' <> 'settled' THEN RAISE EXCEPTION 'creator settlement replay failed: %', replay_result; END IF;
+  IF NOT EXISTS (SELECT 1 FROM videos WHERE playback_id = 'paid-video-test'
+      AND paid_users @> ARRAY['0x0000000000000000000000000000000000000001']) THEN
+    RAISE EXCEPTION 'paid_users access was not granted';
+  END IF;
+  IF (SELECT count(*) FROM settled_payments WHERE tx_hash = '0xcreator-payment-test') <> 1 THEN
+    RAISE EXCEPTION 'creator settlement replay duplicated the ledger';
+  END IF;
+  IF (SELECT count(*) FROM subscriptions WHERE tx_hash = '0xcreator-payment-test') <> 1 THEN
+    RAISE EXCEPTION 'creator settlement replay duplicated access';
+  END IF;
+  insert into payment_intents (id, payer, moment, recipient, amount_usdc_units, resource_kind, resource_id)
+    values ('00000000-0000-0000-0000-000000000023', '0x0000000000000000000000000000000000000001',
+      'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'paid-video-test');
+  expired_result := settle_creator_payment('00000000-0000-0000-0000-000000000023', '0xexpired-payment-test', now() + interval '31 minutes');
+  IF expired_result->>'outcome' <> 'intent_expired' THEN RAISE EXCEPTION 'expired intent settled: %', expired_result; END IF;
+  IF EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash = '0xexpired-payment-test') THEN
+    RAISE EXCEPTION 'expired intent wrote a ledger entry';
+  END IF;
+END $creator_payment_test$;
 ROLLBACK;
 `;
 

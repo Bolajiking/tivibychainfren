@@ -24,8 +24,6 @@
  *   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... node scripts/schema-drift-check.mjs
  */
 import { readFile } from "node:fs/promises";
-import { createClient } from "@supabase/supabase-js";
-import ws from "ws";
 
 /** [migration, kind, target, detail, why it matters if missing] */
 const EXPECTATIONS = [
@@ -52,6 +50,20 @@ const EXPECTATIONS = [
   ["0018", "rpc", "prune_expired_paid_users", {}, "monthly access expiry"],
   ["0019", "table", "broadcast_bridge_attempts", null, "bridge on serverless"],
   ["0019", "table", "broadcast_bridge_lease_events", null, "bridge lease rate limiting"],
+  ["0020", "column", "products", "price_usdc_units", "server-authoritative commerce prices"],
+  ["0020", "column", "products", "creator_destination", "server-authoritative commerce recipient"],
+  ["0020", "table", "commerce_checkout_sessions", null, "physical checkout binding"],
+  ["0020", "table", "commerce_entitlements", null, "purchase access"],
+  ["0020", "table", "commerce_purchase_claims", null, "purchase replay protection"],
+  ["0020", "table", "order_delivery_envelopes", null, "encrypted fulfillment"],
+  ["0020", "rpc", "settle_commerce_payment", null, "atomic commerce settlement"],
+  ["0021", "rpc", "write_creator_product_with_resource", null, "atomic creator offers"],
+  ["0022", "column", "creators", "subscription_price_usdc_units", "server subscription price"],
+  ["0022", "column", "streams", "one_time_price_usdc_units", "server stream unlock price"],
+  ["0022", "column", "videos", "one_time_price_usdc_units", "server replay unlock price"],
+  ["0022", "table", "payment_intents", null, "payer-bound payment quotes"],
+  ["0022", "rpc", "settle_creator_payment", null, "atomic creator settlement"],
+  ["0022", "rpc", "settle_commerce_intent", null, "intent-bound commerce settlement"],
 ];
 
 async function loadEnv() {
@@ -82,43 +94,29 @@ async function main() {
     process.exit(1);
   }
 
-  // supabase-js builds a realtime client in its constructor; Node < 22 has no
-  // global WebSocket. Same shim src/lib/db/client.ts uses.
-  const db = createClient(url, key, { auth: { persistSession: false }, realtime: { transport: ws } });
+  const response = await fetch(`${url}/rest/v1/`, {
+    headers: { apikey: key, authorization: `Bearer ${key}`, accept: "application/openapi+json" },
+  });
+  if (!response.ok) throw new Error(`PostgREST schema request failed (${response.status})`);
+  const schema = await response.json();
+  const paths = schema.paths ?? {};
+  const definitions = schema.definitions ?? schema.components?.schemas ?? {};
 
   console.log(`\nSchema drift check\n  target: ${url}\n`);
 
   const missing = [];
   for (const [migration, kind, target, detail, why] of EXPECTATIONS) {
     let ok = false;
-    let note = "";
-    try {
-      if (kind === "table") {
-        const { error } = await db.from(target).select("*").limit(1);
-        ok = !error;
-        note = error?.message ?? "";
-      } else if (kind === "column") {
-        const { error } = await db.from(target).select(detail).limit(1);
-        ok = !error;
-        note = error?.message ?? "";
-      } else {
-        // A missing function is a "does not exist" error; any other error means
-        // the function IS there and merely rejected the probe arguments.
-        const { error } = await db.rpc(target, detail ?? {});
-        ok = !error || !/does not exist|could not find|not find the function/i.test(error.message);
-        note = error?.message ?? "";
-      }
-    } catch (e) {
-      ok = false;
-      note = e.message;
-    }
+    if (kind === "table") ok = Boolean(paths[`/${target}`]);
+    else if (kind === "column") ok = Boolean(definitions[target]?.properties?.[detail]);
+    else ok = Boolean(paths[`/rpc/${target}`]);
 
     const label = kind === "column" ? `${target}.${detail}` : target;
     if (ok) {
       console.log(`  ok       ${migration}  ${kind.padEnd(6)} ${label}`);
     } else {
       console.log(`  MISSING  ${migration}  ${kind.padEnd(6)} ${label}   <- ${why}`);
-      missing.push({ migration, label, why, note });
+      missing.push({ migration, label, why });
     }
   }
 
