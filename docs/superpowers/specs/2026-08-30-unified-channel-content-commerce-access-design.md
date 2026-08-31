@@ -113,6 +113,12 @@ recurring plans remain unavailable rather than falling back to manual payments
 under a recurring label. One-time payments continue using Tivi's existing Privy
 Transfer rail.
 
+Tempo and other payment-focused networks are explicitly deferred. They may be
+evaluated behind a chain-independent payment adapter in a future release, but
+they are not an accepted settlement rail, balance source, fee model, or
+recurring authorization mechanism for this implementation. All launch payment
+and entitlement evidence remains Base mainnet USDC as described in this spec.
+
 ### Recurring lifecycle
 
 - A successful initial payment and confirmed Base Spend Permission activate the
