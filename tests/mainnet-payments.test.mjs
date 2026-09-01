@@ -9,6 +9,7 @@ const settlement = await loadTsModule(new URL("../src/lib/payment-settlement.ts"
 const recovery = await loadTsModule(new URL("../src/lib/payment-recovery.ts", import.meta.url));
 const paymentSafetyMigration = new URL("../supabase/migrations/0023_payment_replay_and_retry_safety.sql", import.meta.url);
 const paymentSingleFlightMigration = new URL("../supabase/migrations/0024_payment_single_flight.sql", import.meta.url);
+const checkoutPaymentGapsMigration = new URL("../supabase/migrations/0025_checkout_payment_gaps.sql", import.meta.url);
 
 const payer = "0x1111111111111111111111111111111111111111";
 const recipient = "0x2222222222222222222222222222222222222222";
@@ -63,6 +64,37 @@ test("pending commerce transfer preserves the original intent before a transacti
   const encoded = recovery.serializePendingPaymentAction(pending);
   assert.deepEqual(recovery.parsePendingPaymentAction(encoded, payer), pending);
   assert.equal(recovery.parsePendingPaymentAction(encoded, recipient), null);
+});
+
+test("physical pending actions recover only the exact checkout and delivery envelope", async () => {
+  assert.equal(typeof recovery.samePendingPaymentAction, "function", "checkout-aware pending comparison must be shared and testable");
+  const pending = {
+    moment: "buy",
+    paymentIntentId: "intent-physical",
+    payer,
+    recipient,
+    amountUsd: 12,
+    product: { id: "physical-product", name: "Physical product" },
+    checkoutSessionId: "checkout-original",
+  };
+  const requested = {
+    moment: "buy", amountUsd: 12, recipient,
+    product: { id: "physical-product", name: "Physical product" },
+    checkoutSessionId: "checkout-original",
+  };
+  assert.equal(recovery.samePendingPaymentAction(pending, requested), true, "same checkout must recover the original action");
+  assert.equal(recovery.samePendingPaymentAction(pending, { ...requested, checkoutSessionId: "checkout-new-address" }), false,
+    "changed checkout must not reuse the old transfer under new delivery state");
+
+  const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
+  const sheet = await readFile(new URL("../src/components/money/PurchaseSheet.tsx", import.meta.url), "utf8");
+  assert.match(flow, /samePendingPaymentAction\(existingAction,\s*\{[\s\S]*checkoutSessionId/);
+  assert.doesNotMatch(flow, /\.\.\.pendingSettlement,\s*\.\.\.\(checkoutSessionId/,
+    "settlement retry must never replace the intent's original checkout identity");
+  const pendingLookup = sheet.indexOf("loadPendingPaymentAction(");
+  const checkoutCreate = sheet.indexOf("await createCheckout(");
+  assert.ok(pendingLookup >= 0 && checkoutCreate > pendingLookup,
+    "physical UI must recover the saved checkout before creating another delivery envelope");
 });
 
 test("every payment surface settles a persisted transaction before another send", async () => {
@@ -213,6 +245,20 @@ test("one-time quotes and settlement stay bound to a resource that is still one-
   assert.match(playback, /\.eq\("view_mode",\s*"monthly"\)/);
 });
 
+test("one-time unlock quotes reuse one active intent and duplicate paid transfers require recovery", async () => {
+  const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
+  const sql = await readFile(checkoutPaymentGapsMigration, "utf8").catch(() => "");
+  assert.match(quote, /reserve_one_time_unlock_intent/);
+  assert.match(sql, /create or replace function reserve_one_time_unlock_intent/i);
+  assert.match(sql, /from (streams|videos)[\s\S]*for update/i);
+  assert.match(sql, /moment\s*=\s*'unlock'[\s\S]*settled_at is null[\s\S]*expires_at > now\(\)/i);
+  assert.match(sql, /paid_users[\s\S]*duplicate_purchase/i);
+  const settlement = sql.match(/create or replace function settle_creator_payment[\s\S]*?\$\$;/i)?.[0] ?? "";
+  assert.match(settlement, /v_intent\.moment\s*=\s*'unlock'[\s\S]*paid_users[\s\S]*duplicate_payment_recovery_required/i);
+  assert.match(settlement, /commerce_outcome[\s\S]*duplicate_payment_recovery_required/i);
+  assert.match(settlement, /update payment_intents[\s\S]*settlement_outcome\s*=\s*'duplicate_payment_recovery_required'/i);
+});
+
 test("duplicate monthly settlements keep one canonical row and extend paid-through without double-counting followers", async () => {
   const sql = await readFile(paymentSingleFlightMigration, "utf8").catch(() => "");
   const lock = sql.indexOf("pg_advisory_xact_lock");
@@ -267,7 +313,7 @@ test("Privy submit reserves one payer-scoped attempt before create and replays t
   assert.match(sql, /create_lease_until[\s\S]*owns_create/i);
   assert.match(sql, /revoke all on function reserve_privy_transfer_attempt[\s\S]*from public, anon, authenticated/i);
   assert.match(route, /phase\s*!==\s*"status"/);
-  assert.match(route, /\.eq\("payer",\s*payer\)[\s\S]*\.eq\("request_id",\s*requestId\)/);
+  assert.match(route, /\.eq\("payer",\s*payer\)[\s\S]*\.eq\("transfer_key",\s*transferKey\)[\s\S]*\.is\("retired_at",\s*null\)/);
   assert.match(route, /transfer_request_conflict/);
   assert.match(route, /message\s*===\s*"transfer_request_conflict"[\s\S]*bad\("transfer_request_conflict",\s*409\)/);
   const reserve = route.indexOf("await reserveTransferAttempt(");
@@ -286,6 +332,32 @@ test("Privy submit reserves one payer-scoped attempt before create and replays t
   assert.match(walletActions, /loadPendingTransfer/);
   assert.match(walletActions, /savePendingTransfer/);
   assert.match(walletActions, /requestId:\s*pending\.requestId/);
+});
+
+test("terminal Privy failure atomically resets to one new payer-scoped attempt generation", async () => {
+  const route = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
+  const payments = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
+  const sql = await readFile(checkoutPaymentGapsMigration, "utf8").catch(() => "");
+  assert.match(sql, /add column if not exists transfer_key/i);
+  assert.match(sql, /create unique index[\s\S]*payer, transfer_key[\s\S]*where retired_at is null/i);
+  assert.match(sql, /create or replace function reset_privy_transfer_attempt/i);
+  assert.match(sql, /provider_status\s*<>\s*'failed'[\s\S]*terminal_status_required/i);
+  assert.match(sql, /update privy_transfer_actions[\s\S]*retired_at\s*=\s*now\(\)[\s\S]*insert into privy_transfer_actions/i);
+  assert.match(sql, /gen_random_uuid\(\)::text/i);
+  assert.match(sql, /revoke all on function reset_privy_transfer_attempt[\s\S]*from public, anon, authenticated/i);
+  assert.match(route, /phase\s*!==\s*"reset"/);
+  assert.match(route, /requirePrivyUser\(req\)[\s\S]*const payer\s*=\s*normalizeAddress\(owner\.walletAddress\)/);
+  assert.match(route, /reset_privy_transfer_attempt/);
+  assert.match(route, /\.eq\("payer",\s*payer\)[\s\S]*\.eq\("transfer_key",\s*transferKey\)[\s\S]*\.is\("retired_at",\s*null\)/);
+  const status = payments.indexOf('phase: "status"');
+  const reset = payments.indexOf('phase: "reset"', status);
+  const prepare = payments.indexOf('phase: "prepare"', reset);
+  assert.ok(status >= 0 && reset > status && prepare > reset,
+    "client must receive terminal status, reset server state, then prepare the one replacement attempt");
+  assert.match(payments, /transfer_failed_terminal/);
+  assert.match(payments, /transferAttemptId/);
+  assert.match(route, /create_lease_until\s*===\s*null[\s\S]*return true/,
+    "the reset generation must be preparable before it has claimed a create lease");
 });
 
 test("failed USDC reads never masquerade as a real zero balance", async () => {

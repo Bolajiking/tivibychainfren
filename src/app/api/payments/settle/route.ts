@@ -112,7 +112,8 @@ function commerceResponse(result: { outcome: CommerceSettlementOutcome; orderId?
 
 function isCommerceOutcome(value: unknown): value is CommerceSettlementOutcome {
   return value === "settled" || value === "duplicate_purchase" || value === "oversold"
-    || value === "checkout_expired" || value === "delivery_required" || value === "price_or_product_changed";
+    || value === "checkout_expired" || value === "delivery_required" || value === "price_or_product_changed"
+    || value === "duplicate_payment_recovery_required";
 }
 function payableMoment(value: unknown): PayableMoment | null {
   return value === "unlock" || value === "subscribe" || value === "tip" || value === "buy" ? value : null;

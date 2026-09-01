@@ -6,6 +6,7 @@ import { loadTsModule } from "./helpers/load-ts-module.mjs";
 // Found by /qa on 2026-08-22
 // Report: review findings in the Codex task
 const recovery = await loadTsModule(new URL("../src/lib/payment-recovery.ts", import.meta.url));
+const settlementAdapter = await loadTsModule(new URL("../src/lib/payment-settlement.ts", import.meta.url));
 
 test("a known transaction always retries settlement without another transfer", () => {
   const pending = {
@@ -22,8 +23,9 @@ test("a known transaction always retries settlement without another transfer", (
 });
 
 test("verified terminal commerce outcomes remain paid receipts", () => {
-  for (const outcome of ["duplicate_purchase", "oversold", "checkout_expired", "delivery_required", "price_or_product_changed"]) {
-    assert.deepEqual(recovery.classifyCommercePaymentResult({ ok: false, error: outcome, outcome }), {
+  for (const outcome of ["duplicate_purchase", "oversold", "checkout_expired", "delivery_required", "price_or_product_changed", "duplicate_payment_recovery_required"]) {
+    const response = settlementAdapter.settlementResponse({ ok: false, error: outcome, outcome });
+    assert.deepEqual(recovery.classifyCommercePaymentResult(response), {
       kind: "paid_terminal",
       outcome,
     });

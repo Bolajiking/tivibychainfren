@@ -91,7 +91,20 @@ export async function POST(req: Request) {
     if (row.error || videoUnavailable || row.data?.view_mode !== "one-time" || destination !== creatorId || !positiveUnits(units)) return bad("bad_resource");
     const paidUsers = Array.isArray(row.data?.paid_users) ? row.data.paid_users.map((value) => normalizeAddress(String(value))) : [];
     if (paidUsers.includes(payer)) return bad("duplicate_purchase");
-    return insertIntent(db, { payer, moment, recipient: destination, units, resource });
+    const reserved = await db.rpc("reserve_one_time_unlock_intent", {
+      p_payer: payer, p_resource_kind: resource.kind, p_resource_id: resource.playbackId,
+    });
+    if (reserved.error || !reserved.data) return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
+    const intent = asRecord(Array.isArray(reserved.data) ? reserved.data[0] : reserved.data);
+    const outcome = optionalString(intent.outcome);
+    if (outcome === "duplicate_purchase") return bad(outcome);
+    const intentId = optionalString(intent.payment_intent_id);
+    if (outcome !== "reserved" || !intentId
+      || normalizeAddress(String(intent.recipient ?? "")) !== destination
+      || Number(intent.amount_usdc_units) !== units) {
+      return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
+    }
+    return quote({ paymentIntentId: intentId, destination, amountUsd: units / 1_000_000, fulfillmentKind: "creator", offerRevision: 1 });
   }
 
   if (moment === "subscribe") {

@@ -6,6 +6,7 @@ const migration = new URL("../supabase/migrations/0020_unified_commerce.sql", im
 const atomicWritesMigration = new URL("../supabase/migrations/0021_atomic_creator_product_writes.sql", import.meta.url);
 const paymentSafetyMigration = new URL("../supabase/migrations/0023_payment_replay_and_retry_safety.sql", import.meta.url);
 const paymentSingleFlightMigration = new URL("../supabase/migrations/0024_payment_single_flight.sql", import.meta.url);
+const checkoutPaymentGapsMigration = new URL("../supabase/migrations/0025_checkout_payment_gaps.sql", import.meta.url);
 
 test("unified commerce migration has the required transaction and privacy boundaries", async () => {
   const sql = await readFile(migration, "utf8");
@@ -115,12 +116,15 @@ test("atomic creator writes enforce the effective physical inventory invariant i
 test("payment safety harness covers replay time, unlock mode, and duplicate subscription semantics", async () => {
   const sql = await readFile(paymentSafetyMigration, "utf8");
   const followup = await readFile(paymentSingleFlightMigration, "utf8").catch(() => "");
+  const gaps = await readFile(checkoutPaymentGapsMigration, "utf8").catch(() => "");
   const harness = await readFile(new URL("../scripts/commerce-db-integration.mjs", import.meta.url), "utf8");
   assert.match(sql, /p_paid_at < v_intent\.created_at/i);
   assert.match(sql, /resource_not_one_time/i);
   assert.match(sql, /pg_advisory_xact_lock/i);
   assert.match(followup, /reserve_privy_transfer_attempt/i);
   assert.match(followup, /create unique index[\s\S]*where view_mode\s*=\s*'monthly'/i);
+  assert.match(gaps, /reserve_one_time_unlock_intent/i);
+  assert.match(gaps, /reset_privy_transfer_attempt/i);
   for (const scenario of [
     "historical creator transfer",
     "historical commerce transfer",
@@ -132,5 +136,9 @@ test("payment safety harness covers replay time, unlock mode, and duplicate subs
     "subscription follower count",
     "transfer attempt single winner",
     "transfer attempt stable retry",
+    "unlock quote single intent",
+    "duplicate unlock recovery required",
+    "terminal transfer reset",
+    "concurrent reset generation",
   ]) assert.match(harness, new RegExp(scenario, "i"));
 });

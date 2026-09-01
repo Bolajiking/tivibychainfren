@@ -14,6 +14,7 @@ import {
   loadPendingPaymentAction,
   savePendingPayment,
   savePendingPaymentAction,
+  samePendingPaymentAction,
   type PendingPaymentAction,
   type PendingSettlement,
 } from "@/lib/payment-recovery";
@@ -123,7 +124,7 @@ export function usePaymentFlow() {
         const existingAction = loadPendingPaymentAction(activeUser.walletAddress);
         let paymentAction: PendingPaymentAction;
         if (existingAction) {
-          if (!samePaymentAction(existingAction, { moment, amountUsd, recipient, resource, product })) {
+          if (!samePendingPaymentAction(existingAction, { moment, amountUsd, recipient, resource, product, checkoutSessionId })) {
             throw new Error("payment_pending");
           }
           paymentAction = existingAction;
@@ -207,12 +208,12 @@ export function usePaymentFlow() {
     [user, finishLocalPayment, grantLocalAccess, pendingSettlement],
   );
 
-  const retrySettlement = useCallback(async (checkoutSessionId?: string): Promise<PaymentRunResult | null> => {
+  const retrySettlement = useCallback(async (): Promise<PaymentRunResult | null> => {
     if (!pendingSettlement) return null;
     setError(null);
     setErrorCode(null);
     setPhase("confirming");
-    const attempt = { ...pendingSettlement, ...(checkoutSessionId ? { checkoutSessionId } : {}) };
+    const attempt = pendingSettlement;
     try {
       const settled = await settlePayment(attempt);
       const classification = classifyCommercePaymentResult(settled);
@@ -280,6 +281,8 @@ function paymentErrorMessage(code: string): string {
       return "Add delivery details before completing this purchase.";
     case "price_or_product_changed":
       return "This offer changed. Refresh and try again.";
+    case "duplicate_payment_recovery_required":
+      return "Payment received, but access was already active. Keep your receipt while support resolves the duplicate payment.";
     case "subscription_required":
       return "Subscribe to this channel before buying this drop.";
     case "server_unconfigured":
@@ -294,17 +297,6 @@ function paymentErrorMessage(code: string): string {
     default:
       return code || "Something went wrong. Try again.";
   }
-}
-
-function samePaymentAction(
-  pending: PendingPaymentAction,
-  requested: Pick<RunArgs, "moment" | "amountUsd" | "recipient" | "resource" | "product">,
-) {
-  if (pending.moment !== requested.moment || pending.amountUsd !== requested.amountUsd) return false;
-  if (requested.recipient && pending.recipient.toLowerCase() !== requested.recipient.toLowerCase()) return false;
-  if ((pending.resource?.kind ?? null) !== (requested.resource?.kind ?? null)) return false;
-  if ((pending.resource?.playbackId ?? null) !== (requested.resource?.playbackId ?? null)) return false;
-  return (pending.product?.id ?? null) === (requested.product?.id ?? null);
 }
 
 function txLabel(moment: MoneyMoment, productName?: string, name?: string): string {

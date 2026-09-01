@@ -18,6 +18,7 @@ import { approxLocal } from "@/lib/fx";
 import { getAccessToken } from "@/lib/auth/privy-bridge";
 import { MOCK_MODE } from "@/lib/config";
 import { purchaseReceiptDetail, purchaseReceiptTitle, resolvedFulfillmentKind } from "@/lib/commerce-ui";
+import { loadPendingPaymentAction } from "@/lib/payment-recovery";
 import type { Product } from "@/lib/types";
 
 /**
@@ -39,7 +40,7 @@ export function PurchaseSheet({
   /** Post-purchase capture (F3). Omitted when the fan already follows. */
   onFollow?: () => void;
 }) {
-  const { phase, run, retrySettlement, hasPendingSettlement, reset, error, errorCode } = usePaymentFlow();
+  const { phase, run, retrySettlement, hasPendingSettlement, reset, error } = usePaymentFlow();
   const { user, requireAuth } = useAuthIntent("viewer");
   const subscribed = useSession((s) => (product ? s.isSubscribed(product.creatorId) : false));
   const [fundOpen, setFundOpen] = useState(false);
@@ -72,18 +73,23 @@ export function PurchaseSheet({
     setCheckoutError(null);
     let checkoutSessionId: string | undefined;
     if (fulfillmentKind === "physical") {
-      if (!delivery.name.trim() || !delivery.address.trim() || !delivery.city.trim() || !delivery.country.trim()) {
-        setCheckoutError("Add your delivery details before paying for this physical item.");
-        return;
-      }
-      setCreatingCheckout(true);
-      try {
-        checkoutSessionId = await createCheckout(product!.id, activeUser.walletAddress, delivery);
-      } catch (cause) {
-        setCheckoutError(cause instanceof Error ? checkoutErrorMessage(cause.message) : "We couldn't save your delivery details. Try again.");
-        return;
-      } finally {
-        setCreatingCheckout(false);
+      const pending = loadPendingPaymentAction(activeUser.walletAddress);
+      if (pending?.moment === "buy" && pending.product?.id === product!.id && pending.checkoutSessionId) {
+        checkoutSessionId = pending.checkoutSessionId;
+      } else if (!pending) {
+        if (!delivery.name.trim() || !delivery.address.trim() || !delivery.city.trim() || !delivery.country.trim()) {
+          setCheckoutError("Add your delivery details before paying for this physical item.");
+          return;
+        }
+        setCreatingCheckout(true);
+        try {
+          checkoutSessionId = await createCheckout(product!.id, activeUser.walletAddress, delivery);
+        } catch (cause) {
+          setCheckoutError(cause instanceof Error ? checkoutErrorMessage(cause.message) : "We couldn't save your delivery details. Try again.");
+          return;
+        } finally {
+          setCreatingCheckout(false);
+        }
       }
     }
     const tx = await run({
@@ -100,21 +106,7 @@ export function PurchaseSheet({
   }
 
   async function retryPaidSettlement() {
-    let replacementCheckout: string | undefined;
-    if (fulfillmentKind === "physical" && errorCode === "tx_unverified") {
-      const activeUser = useSession.getState().user;
-      if (!activeUser) return;
-      setCreatingCheckout(true);
-      try {
-        replacementCheckout = await createCheckout(product!.id, activeUser.walletAddress, delivery);
-      } catch (cause) {
-        setCheckoutError(cause instanceof Error ? checkoutErrorMessage(cause.message) : "We couldn't restore your delivery details. Try again.");
-        return;
-      } finally {
-        setCreatingCheckout(false);
-      }
-    }
-    const tx = await retrySettlement(replacementCheckout);
+    const tx = await retrySettlement();
     if (tx) {
       setReceipt({ ref: tx.receiptRef ? referenceFrom(tx.receiptRef) : referenceFrom(tx.txHash), outcome: tx.outcome });
       reset();

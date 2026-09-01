@@ -38,18 +38,29 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
   if (!signer) throw new Error("wallet_authorization_failed");
 
   const requestId = args.paymentIntentId ?? args.requestId ?? crypto.randomUUID();
-  const transfer = {
+  const baseTransfer = {
     payerAddress,
     recipientAddress,
     amountUsd,
     requestId,
     ...(args.paymentIntentId ? { paymentIntentId: args.paymentIntentId } : {}),
   };
-  const recovered = await transferRequest(token, { ...transfer, phase: "status" }, true);
+  const recovered = await transferRequest(token, { ...baseTransfer, phase: "status" }, true);
   if (recovered.ok === true && typeof recovered.txHash === "string") return recovered.txHash;
-  if (recovered.error !== "transfer_not_found" && recovered.error !== "transfer_create_recoverable") {
+  let transferAttemptId: string | undefined;
+  if (recovered.error === "transfer_failed_terminal") {
+    if (typeof recovered.requestId !== "string") throw new Error("transfer_recovery_unavailable");
+    const reset = await transferRequest(token, {
+      ...baseTransfer, phase: "reset", failedAttemptId: recovered.requestId,
+    });
+    if (reset.ok !== true || typeof reset.requestId !== "string") {
+      throw new Error(reset.error ?? "transfer_recovery_unavailable");
+    }
+    transferAttemptId = reset.requestId;
+  } else if (recovered.error !== "transfer_not_found" && recovered.error !== "transfer_create_recoverable") {
     throw new Error(recovered.error ?? "transfer_unavailable");
   }
+  const transfer = { ...baseTransfer, ...(transferAttemptId ? { transferAttemptId } : {}) };
   const prepared = await transferRequest(token, { ...transfer, phase: "prepare" });
   if (typeof prepared.payload !== "string" || typeof prepared.requestExpiry !== "number") {
     throw new Error(prepared.error ?? "wallet_authorization_failed");
@@ -75,7 +86,7 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
   return submitted.txHash;
 }
 
-type TransferResponse = { ok?: boolean; txHash?: string; actionId?: string; status?: string; payload?: string; requestExpiry?: number; error?: string };
+type TransferResponse = { ok?: boolean; txHash?: string; actionId?: string; requestId?: string; status?: string; payload?: string; requestExpiry?: number; error?: string };
 async function transferRequest(token: string, body: Record<string, unknown>, acceptError = false): Promise<TransferResponse> {
   const response = await fetch("/api/payments/transfer", {
     method: "POST",

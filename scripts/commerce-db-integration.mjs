@@ -134,6 +134,48 @@ BEGIN
     RAISE EXCEPTION 'non-one-time unlock wrote a ledger entry';
   END IF;
 END $unlock_mode_test$;
+DO $unlock_single_flight_test$
+DECLARE first_quote jsonb; second_quote jsonb; first_result jsonb; second_result jsonb; replay_result jsonb;
+BEGIN
+  insert into videos (playback_id, creator_id, title, view_mode, amount, one_time_price_usdc_units)
+    values ('duplicate-unlock-video-test', '0x0000000000000000000000000000000000000002',
+      'Duplicate unlock', 'one-time', 7, 7000000);
+  first_quote := reserve_one_time_unlock_intent(
+    '0x0000000000000000000000000000000000000008', 'video', 'duplicate-unlock-video-test');
+  second_quote := reserve_one_time_unlock_intent(
+    '0x0000000000000000000000000000000000000008', 'video', 'duplicate-unlock-video-test');
+  IF first_quote->>'payment_intent_id' IS NULL
+    OR first_quote->>'payment_intent_id' <> second_quote->>'payment_intent_id' THEN
+    RAISE EXCEPTION 'unlock quote single intent failed: %, %', first_quote, second_quote;
+  END IF;
+
+  insert into payment_intents (id, payer, moment, recipient, amount_usdc_units, resource_kind, resource_id)
+    values
+      ('00000000-0000-0000-0000-000000000031', '0x0000000000000000000000000000000000000007', 'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'duplicate-unlock-video-test'),
+      ('00000000-0000-0000-0000-000000000032', '0x0000000000000000000000000000000000000007', 'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'duplicate-unlock-video-test');
+  first_result := settle_creator_payment('00000000-0000-0000-0000-000000000031', '0xduplicate-unlock-first', now());
+  second_result := settle_creator_payment('00000000-0000-0000-0000-000000000032', '0xduplicate-unlock-second', now());
+  replay_result := settle_creator_payment('00000000-0000-0000-0000-000000000032', '0xduplicate-unlock-second', now());
+  IF first_result->>'outcome' <> 'settled'
+    OR second_result->>'outcome' <> 'duplicate_payment_recovery_required'
+    OR replay_result->>'outcome' <> 'duplicate_payment_recovery_required' THEN
+    RAISE EXCEPTION 'duplicate unlock recovery required failed: %, %, %', first_result, second_result, replay_result;
+  END IF;
+  IF (SELECT count(*) FROM subscriptions
+      WHERE subscriber_address = '0x0000000000000000000000000000000000000007'
+        AND view_mode = 'one-time') <> 1 THEN
+    RAISE EXCEPTION 'duplicate unlock wrote more than one access row';
+  END IF;
+  IF (SELECT count(*) FROM notifications
+      WHERE tx_hash in ('0xduplicate-unlock-first', '0xduplicate-unlock-second')) <> 1 THEN
+    RAISE EXCEPTION 'duplicate unlock wrote more than one notification';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM settled_payments
+      WHERE tx_hash = '0xduplicate-unlock-second'
+        AND commerce_outcome = 'duplicate_payment_recovery_required') THEN
+    RAISE EXCEPTION 'duplicate unlock payment was not recorded for recovery';
+  END IF;
+END $unlock_single_flight_test$;
 DO $transfer_attempt_test$
 DECLARE first_attempt jsonb; follower_attempt jsonb; retry_attempt jsonb;
 BEGIN
@@ -164,6 +206,55 @@ BEGIN
     RAISE EXCEPTION 'transfer attempt stable retry failed: %, %', first_attempt, retry_attempt;
   END IF;
 END $transfer_attempt_test$;
+DO $terminal_transfer_reset_test$
+DECLARE initial_attempt jsonb; intruder_reset jsonb; first_reset jsonb; concurrent_reset jsonb; retry_owner jsonb; retry_follower jsonb;
+BEGIN
+  initial_attempt := reserve_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000009', 'terminal-transfer-key', 'terminal-attempt-one', null,
+    '0x0000000000000000000000000000000000000010', 2000000, 'wallet-terminal-reset');
+  update privy_transfer_actions set provider_status = 'failed', action_id = 'provider-failed-action', create_lease_until = null
+    where payer = '0x0000000000000000000000000000000000000009'
+      and request_id = 'terminal-attempt-one';
+  intruder_reset := reset_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000011', 'terminal-transfer-key', 'terminal-attempt-one');
+  IF intruder_reset->>'outcome' <> 'attempt_not_found' THEN
+    RAISE EXCEPTION 'terminal transfer reset crossed payer scope: %', intruder_reset;
+  END IF;
+  first_reset := reset_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000009', 'terminal-transfer-key', 'terminal-attempt-one');
+  concurrent_reset := reset_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000009', 'terminal-transfer-key', 'terminal-attempt-one');
+  IF first_reset->>'request_id' IS NULL
+    OR first_reset->>'request_id' = 'terminal-attempt-one'
+    OR first_reset->>'request_id' <> concurrent_reset->>'request_id'
+    OR (first_reset->>'generation')::integer <> 2 THEN
+    RAISE EXCEPTION 'concurrent reset generation failed: %, %', first_reset, concurrent_reset;
+  END IF;
+
+  retry_owner := reserve_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000009', 'terminal-transfer-key', first_reset->>'request_id', null,
+    '0x0000000000000000000000000000000000000010', 2000000, 'wallet-terminal-reset');
+  retry_follower := reserve_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000009', 'terminal-transfer-key', first_reset->>'request_id', null,
+    '0x0000000000000000000000000000000000000010', 2000000, 'wallet-terminal-reset');
+  IF (retry_owner->>'owns_create')::boolean IS NOT TRUE
+    OR (retry_follower->>'owns_create')::boolean IS NOT FALSE
+    OR (SELECT count(*) FROM privy_transfer_actions
+        WHERE payer = '0x0000000000000000000000000000000000000009'
+          AND transfer_key = 'terminal-transfer-key' and retired_at is null) <> 1 THEN
+    RAISE EXCEPTION 'terminal transfer reset did not stay single-flight: %, %', retry_owner, retry_follower;
+  END IF;
+  update privy_transfer_actions set
+    action_id = 'provider-retry-success', provider_status = 'succeeded', tx_hash = '0xterminal-retry-success'
+    where payer = '0x0000000000000000000000000000000000000009'
+      and request_id = first_reset->>'request_id';
+  IF NOT EXISTS (SELECT 1 FROM privy_transfer_actions
+      WHERE payer = '0x0000000000000000000000000000000000000009'
+        AND request_id = first_reset->>'request_id'
+        AND provider_status = 'succeeded') THEN
+    RAISE EXCEPTION 'terminal transfer reset failed to reach retry success';
+  END IF;
+END $terminal_transfer_reset_test$;
 DO $subscription_renewal_test$
 DECLARE first_result jsonb; second_result jsonb; paid_through timestamptz;
 BEGIN

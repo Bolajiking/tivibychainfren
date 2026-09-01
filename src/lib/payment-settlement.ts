@@ -102,5 +102,6 @@ function commerceOutcomeFromResponse(value: unknown): Exclude<CommerceSettlement
   if (typeof value !== "object" || value === null || !("outcome" in value)) return undefined;
   const outcome = (value as { outcome?: unknown }).outcome;
   return outcome === "duplicate_purchase" || outcome === "oversold" || outcome === "checkout_expired"
-    || outcome === "delivery_required" || outcome === "price_or_product_changed" ? outcome : undefined;
+    || outcome === "delivery_required" || outcome === "price_or_product_changed"
+    || outcome === "duplicate_payment_recovery_required" ? outcome : undefined;
 }

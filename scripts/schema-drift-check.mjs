@@ -66,6 +66,10 @@ const EXPECTATIONS = [
   ["0022", "rpc", "settle_commerce_intent", null, "intent-bound commerce settlement"],
   ["0023", "table", "privy_transfer_actions", null, "durable transfer action recovery"],
   ["0024", "rpc", "reserve_privy_transfer_attempt", null, "single-flight transfer creation"],
+  ["0025", "column", "payment_intents", "settlement_outcome", "durable duplicate-payment recovery"],
+  ["0025", "column", "privy_transfer_actions", "transfer_key", "transfer attempt generations"],
+  ["0025", "rpc", "reserve_one_time_unlock_intent", null, "single-flight one-time unlock quotes"],
+  ["0025", "rpc", "reset_privy_transfer_attempt", null, "terminal transfer retry"],
 ];
 
 async function loadEnv() {

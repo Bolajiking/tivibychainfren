@@ -22,6 +22,7 @@ type IntentRow = {
 
 type TransferActionRow = {
   payer: string;
+  transfer_key: string;
   request_id: string;
   payment_intent_id: string | null;
   recipient: string;
@@ -31,6 +32,7 @@ type TransferActionRow = {
   provider_status: string;
   tx_hash: string | null;
   create_lease_until: string | null;
+  generation?: number;
   owns_create?: boolean;
 };
 
@@ -53,7 +55,7 @@ export async function POST(req: Request) {
   const token = bearerToken(req);
   if (!token) return bad("missing_token", 401);
   const phase = optionalString(input.phase);
-  if (phase !== "prepare" && phase !== "submit" && phase !== "status") return bad("bad_phase");
+  if (phase !== "prepare" && phase !== "submit" && phase !== "status" && phase !== "reset") return bad("bad_phase");
 
   let owner;
   try { owner = await requirePrivyUser(req); } catch (error) {
@@ -66,7 +68,7 @@ export async function POST(req: Request) {
   if (!db) return bad("server_unconfigured", 503);
   let recipient: string;
   let amountUnits: number;
-  let requestId: string;
+  let transferKey: string;
   let intentExpiresAt: number | null = null;
 
   if (paymentIntentId) {
@@ -79,7 +81,7 @@ export async function POST(req: Request) {
     if (intent.settled_at && phase !== "status") return bad("intent_already_settled", 409);
     recipient = normalizeAddress(intent.recipient);
     amountUnits = Number(intent.amount_usdc_units);
-    requestId = paymentIntentId;
+    transferKey = paymentIntentId;
     intentExpiresAt = new Date(intent.expires_at).getTime();
   } else {
     // Wallet withdrawals use the same rail but have no commerce intent.
@@ -87,7 +89,7 @@ export async function POST(req: Request) {
     amountUnits = usdToUnits(input.amountUsd);
     const withdrawalRequestId = safeRequestId(input.requestId);
     if (!withdrawalRequestId) return bad("missing_request_id");
-    requestId = withdrawalRequestId;
+    transferKey = withdrawalRequestId;
   }
 
   if (!isAddress(payer)) return bad("bad_payer");
@@ -109,7 +111,8 @@ export async function POST(req: Request) {
     const walletId = typeof wallet.id === "string" ? wallet.id : "";
     if (!walletId) return bad("wallet_not_managed", 403);
 
-    const existing = await findTransferAction(db, payer, requestId);
+    const existing = await findActiveTransferAttempt(db, payer, transferKey);
+    const requestId = existing?.request_id ?? transferKey;
     if (existing) {
       if (normalizeAddress(existing.recipient) !== recipient
         || Number(existing.amount_usdc_units) !== amountUnits
@@ -117,6 +120,24 @@ export async function POST(req: Request) {
         || (existing.payment_intent_id ?? undefined) !== paymentIntentId) {
         return bad("transfer_request_conflict", 409);
       }
+    }
+    const claimedAttemptId = safeRequestId(input.transferAttemptId);
+    if (claimedAttemptId && existing && claimedAttemptId !== existing.request_id) {
+      return bad("transfer_request_conflict", 409);
+    }
+    if (phase === "reset") {
+      const failedAttemptId = safeRequestId(input.failedAttemptId);
+      if (!failedAttemptId || !existing) return bad("transfer_not_found", 404);
+      const reset = await db.rpc("reset_privy_transfer_attempt", {
+        p_payer: payer, p_transfer_key: transferKey, p_failed_request_id: failedAttemptId,
+      });
+      if (reset.error || !reset.data) return bad("transfer_recovery_unavailable", 503);
+      const value = asRecord(Array.isArray(reset.data) ? reset.data[0] : reset.data);
+      const outcome = optionalString(value.outcome);
+      const nextRequestId = safeRequestId(value.request_id);
+      if (outcome === "terminal_status_required") return bad(outcome, 409);
+      if (outcome !== "reset" || !nextRequestId) return bad("transfer_request_conflict", 409);
+      return NextResponse.json({ ok: true, requestId: nextRequestId, status: "reset" });
     }
     if (phase === "status") {
       return existing ? recoverTransferAttempt(db, existing, appId, appSecret) : bad("transfer_not_found", 404);
@@ -158,7 +179,7 @@ export async function POST(req: Request) {
 
     transferStage = "transfer_reserve";
     const attempt = await reserveTransferAttempt(db, {
-      payer, requestId, paymentIntentId, recipient, amountUnits, walletId,
+      payer, transferKey, requestId, paymentIntentId, recipient, amountUnits, walletId,
     });
     if (!attempt.owns_create) return recoverTransferAttempt(db, attempt, appId, appSecret);
 
@@ -186,7 +207,7 @@ export async function POST(req: Request) {
 
     transferStage = "action_status";
     const stored = await persistTransferAction(db, {
-      payer, requestId, paymentIntentId, recipient, amountUnits, walletId, actionId,
+      payer, transferKey, requestId, paymentIntentId, recipient, amountUnits, walletId, actionId,
     });
     return recoverTransferAttempt(db, stored, appId, appSecret);
   } catch (error) {
@@ -219,11 +240,12 @@ function logTransferFailure(stage: string, value: unknown, status?: number) {
   });
 }
 
-async function findTransferAction(db: AdminDb, payer: string, requestId: string): Promise<TransferActionRow | null> {
+async function findActiveTransferAttempt(db: AdminDb, payer: string, transferKey: string): Promise<TransferActionRow | null> {
   const result = await db.from("privy_transfer_actions")
-    .select("payer,request_id,payment_intent_id,recipient,amount_usdc_units,wallet_id,action_id,provider_status,tx_hash,create_lease_until")
+    .select("payer,transfer_key,request_id,payment_intent_id,recipient,amount_usdc_units,wallet_id,action_id,provider_status,tx_hash,create_lease_until,generation")
     .eq("payer", payer)
-    .eq("request_id", requestId)
+    .eq("transfer_key", transferKey)
+    .is("retired_at", null)
     .maybeSingle();
   if (result.error) throw new Error("transfer_recovery_unavailable");
   return result.data ? result.data as TransferActionRow : null;
@@ -231,6 +253,7 @@ async function findTransferAction(db: AdminDb, payer: string, requestId: string)
 
 async function reserveTransferAttempt(db: AdminDb, value: {
   payer: string;
+  transferKey: string;
   requestId: string;
   paymentIntentId?: string;
   recipient: string;
@@ -239,6 +262,7 @@ async function reserveTransferAttempt(db: AdminDb, value: {
 }): Promise<TransferActionRow> {
   const result = await db.rpc("reserve_privy_transfer_attempt", {
     p_payer: value.payer,
+    p_transfer_key: value.transferKey,
     p_request_id: value.requestId,
     p_payment_intent_id: value.paymentIntentId ?? null,
     p_recipient: value.recipient,
@@ -254,6 +278,7 @@ async function reserveTransferAttempt(db: AdminDb, value: {
 
 async function persistTransferAction(db: AdminDb, value: {
   payer: string;
+  transferKey: string;
   requestId: string;
   paymentIntentId?: string;
   recipient: string;
@@ -271,7 +296,7 @@ async function persistTransferAction(db: AdminDb, value: {
     .eq("request_id", value.requestId)
     .is("action_id", null);
   if (saved.error) throw new Error("transfer_recovery_unavailable");
-  const stored = await findTransferAction(db, value.payer, value.requestId);
+  const stored = await findActiveTransferAttempt(db, value.payer, value.transferKey);
   if (!stored) throw new Error("transfer_recovery_unavailable");
   if (stored.action_id !== value.actionId
     || normalizeAddress(stored.recipient) !== value.recipient
@@ -285,6 +310,7 @@ async function persistTransferAction(db: AdminDb, value: {
 
 function canRetryCreate(action: TransferActionRow) {
   if (action.action_id || action.provider_status === "failed") return false;
+  if (action.create_lease_until === null) return true;
   const leaseUntil = new Date(action.create_lease_until ?? "").getTime();
   return Number.isFinite(leaseUntil) && leaseUntil <= Date.now();
 }
@@ -293,10 +319,13 @@ async function recoverTransferAttempt(db: AdminDb, action: TransferActionRow, ap
   if (action.provider_status === "succeeded" && action.tx_hash) {
     return NextResponse.json({ ok: true, txHash: action.tx_hash, actionId: action.action_id, status: "succeeded" });
   }
+  if (action.provider_status === "failed") {
+    return NextResponse.json({
+      ok: false, error: "transfer_failed_terminal", requestId: action.request_id,
+      actionId: action.action_id, status: "failed",
+    }, { status: 409 });
+  }
   if (!action.action_id) {
-    if (action.provider_status === "failed") {
-      return NextResponse.json({ ok: false, error: "transfer_rejected", requestId: action.request_id, status: "failed" }, { status: 409 });
-    }
     const error = canRetryCreate(action) ? "transfer_create_recoverable" : "transfer_pending";
     return NextResponse.json({ ok: false, error, requestId: action.request_id, status: "creating" }, { status: error === "transfer_pending" ? 202 : 409 });
   }
@@ -312,7 +341,10 @@ async function recoverTransferAttempt(db: AdminDb, action: TransferActionRow, ap
     return NextResponse.json({ ok: true, txHash: result.txHash, actionId: action.action_id, status: result.status });
   }
   if (result.status === "failed") {
-    return NextResponse.json({ ok: false, error: result.error, actionId: action.action_id, status: result.status }, { status: 409 });
+    return NextResponse.json({
+      ok: false, error: "transfer_failed_terminal", providerError: result.error,
+      requestId: action.request_id, actionId: action.action_id, status: result.status,
+    }, { status: 409 });
   }
   return NextResponse.json({ ok: false, error: "transfer_pending", actionId: action.action_id, status: result.status }, { status: 202 });
 }
