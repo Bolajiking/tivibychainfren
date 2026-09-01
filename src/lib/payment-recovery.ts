@@ -29,23 +29,21 @@ export function serializePendingPayment(pending: PendingSettlement): string {
 }
 
 export function savePendingPayment(pending: PendingSettlement) {
-  if (typeof window !== "undefined") window.localStorage.setItem(PENDING_PAYMENT_STORAGE_KEY, serializePendingPayment(pending));
+  return writePaymentStorage(PENDING_PAYMENT_STORAGE_KEY, serializePendingPayment(pending));
 }
 
 export function loadPendingPayment(payer: string): PendingSettlement | null {
-  if (typeof window === "undefined") return null;
-  return parsePendingPayment(window.localStorage.getItem(PENDING_PAYMENT_STORAGE_KEY), payer);
+  return parsePendingPayment(readPaymentStorage(PENDING_PAYMENT_STORAGE_KEY), payer);
 }
 
 export function clearPendingPayment(txHash?: string) {
-  if (typeof window === "undefined") return;
   if (txHash) {
-    const stored = window.localStorage.getItem(PENDING_PAYMENT_STORAGE_KEY);
+    const stored = readPaymentStorage(PENDING_PAYMENT_STORAGE_KEY);
     try {
       if ((JSON.parse(stored ?? "null") as { txHash?: unknown } | null)?.txHash !== txHash) return;
     } catch { /* malformed state is safe to clear */ }
   }
-  window.localStorage.removeItem(PENDING_PAYMENT_STORAGE_KEY);
+  removePaymentStorage(PENDING_PAYMENT_STORAGE_KEY);
 }
 
 export function parsePendingPayment(value: string | null, payer: string): PendingSettlement | null {
@@ -68,21 +66,19 @@ export function serializePendingPaymentAction(pending: PendingPaymentAction): st
 }
 
 export function savePendingPaymentAction(pending: PendingPaymentAction) {
-  if (typeof window !== "undefined") window.localStorage.setItem(PENDING_PAYMENT_ACTION_STORAGE_KEY, serializePendingPaymentAction(pending));
+  return writePaymentStorage(PENDING_PAYMENT_ACTION_STORAGE_KEY, serializePendingPaymentAction(pending));
 }
 
 export function loadPendingPaymentAction(payer: string): PendingPaymentAction | null {
-  if (typeof window === "undefined") return null;
-  return parsePendingPaymentAction(window.localStorage.getItem(PENDING_PAYMENT_ACTION_STORAGE_KEY), payer);
+  return parsePendingPaymentAction(readPaymentStorage(PENDING_PAYMENT_ACTION_STORAGE_KEY), payer);
 }
 
 export function clearPendingPaymentAction(paymentIntentId?: string) {
-  if (typeof window === "undefined") return;
   if (paymentIntentId) {
-    const pending = parsePendingPaymentAction(window.localStorage.getItem(PENDING_PAYMENT_ACTION_STORAGE_KEY), "");
+    const pending = parsePendingPaymentAction(readPaymentStorage(PENDING_PAYMENT_ACTION_STORAGE_KEY), "");
     if (pending && pending.paymentIntentId !== paymentIntentId) return;
   }
-  window.localStorage.removeItem(PENDING_PAYMENT_ACTION_STORAGE_KEY);
+  removePaymentStorage(PENDING_PAYMENT_ACTION_STORAGE_KEY);
 }
 
 export function parsePendingPaymentAction(value: string | null, payer: string): PendingPaymentAction | null {
@@ -117,21 +113,51 @@ export function serializePendingTransfer(pending: PendingTransfer): string {
 }
 
 export function savePendingTransfer(pending: PendingTransfer) {
-  if (typeof window !== "undefined") window.localStorage.setItem(PENDING_TRANSFER_STORAGE_KEY, serializePendingTransfer(pending));
+  return writePaymentStorage(PENDING_TRANSFER_STORAGE_KEY, serializePendingTransfer(pending));
 }
 
 export function loadPendingTransfer(payer: string): PendingTransfer | null {
-  if (typeof window === "undefined") return null;
-  return parsePendingTransfer(window.localStorage.getItem(PENDING_TRANSFER_STORAGE_KEY), payer);
+  return parsePendingTransfer(readPaymentStorage(PENDING_TRANSFER_STORAGE_KEY), payer);
 }
 
 export function clearPendingTransfer(requestId?: string) {
-  if (typeof window === "undefined") return;
   if (requestId) {
-    const pending = parsePendingTransfer(window.localStorage.getItem(PENDING_TRANSFER_STORAGE_KEY), "");
+    const pending = parsePendingTransfer(readPaymentStorage(PENDING_TRANSFER_STORAGE_KEY), "");
     if (pending && pending.requestId !== requestId) return;
   }
-  window.localStorage.removeItem(PENDING_TRANSFER_STORAGE_KEY);
+  removePaymentStorage(PENDING_TRANSFER_STORAGE_KEY);
+}
+
+export async function settleWithBestEffortRecovery<T>(
+  pending: PendingSettlement,
+  settle: (value: PendingSettlement) => Promise<T>,
+  onPersistence?: (persisted: boolean) => void,
+): Promise<{ persisted: boolean; settlement: T }> {
+  const persisted = savePendingPayment(pending);
+  onPersistence?.(persisted);
+  const settlement = await settle(pending);
+  return { persisted, settlement };
+}
+
+function readPaymentStorage(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+
+function writePaymentStorage(key: string, value: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch { return false; }
+}
+
+function removePaymentStorage(key: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.removeItem(key);
+    return true;
+  } catch { return false; }
 }
 
 export function parsePendingTransfer(value: string | null, payer: string): PendingTransfer | null {

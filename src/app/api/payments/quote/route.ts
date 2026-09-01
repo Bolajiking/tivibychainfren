@@ -30,9 +30,8 @@ export async function POST(req: Request) {
 
   if (moment === "buy") {
     const productId = optionalString(input.productId);
-    const checkoutSessionId = optionalString(input.checkoutSessionId);
     if (!productId) return bad("bad_product");
-    const result = await db.from("products").select("creator_destination,price_usdc_units,fulfillment_kind,offer_revision,status,inventory,allow_repeat_purchase").eq("id", productId).maybeSingle();
+    const result = await db.from("products").select("creator_destination,price_usdc_units,fulfillment_kind,offer_revision,status,allow_repeat_purchase").eq("id", productId).maybeSingle();
     if (result.error || !result.data || result.data.status !== "active") return bad("bad_product");
     const destination = normalizeAddress(String(result.data.creator_destination ?? ""));
     const units = Number(result.data.price_usdc_units);
@@ -42,31 +41,29 @@ export async function POST(req: Request) {
     // A direct wallet-to-creator transfer cannot be atomically reversed if two
     // buyers race for the final physical unit. Keep mainnet physical checkout
     // closed until inventory reservation or escrow is deployed.
-    if (fulfillmentKind === "physical" && process.env.ENABLE_MAINNET_PHYSICAL_COMMERCE !== "true") {
+    if (fulfillmentKind === "physical") {
       return bad("physical_payments_unavailable");
     }
-    if (fulfillmentKind === "physical" && (!Number.isSafeInteger(result.data.inventory) || Number(result.data.inventory) <= 0)) {
-      return bad("product_unavailable");
-    }
     if (result.data.allow_repeat_purchase !== true) {
-      const prior = await db.from("commerce_purchase_claims").select("product_id")
-        .eq("product_id", productId).eq("buyer_address", payer).maybeSingle();
-      if (prior.error) return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
-      if (prior.data) return bad("duplicate_purchase");
-    }
-    if (fulfillmentKind === "physical") {
-      if (!checkoutSessionId) return bad("checkout_required");
-      const checkout = await db.from("commerce_checkout_sessions").select("id")
-        .eq("id", checkoutSessionId).eq("product_id", productId).eq("buyer_address", payer)
-        .eq("offer_revision", revision)
-        .is("consumed_at", null).gt("expires_at", new Date().toISOString()).maybeSingle();
-      if (checkout.error || !checkout.data) return bad("checkout_required");
-      const delivery = await db.from("order_delivery_envelopes").select("id")
-        .eq("checkout_session_id", checkout.data.id).is("order_id", null).is("deleted_at", null).not("envelope", "is", null).maybeSingle();
-      if (delivery.error || !delivery.data) return bad("checkout_required");
+      const reserved = await db.rpc("reserve_nonrepeatable_commerce_intent", {
+        p_payer: payer, p_product_id: productId,
+      });
+      if (reserved.error || !reserved.data) return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
+      const intent = asRecord(Array.isArray(reserved.data) ? reserved.data[0] : reserved.data);
+      const outcome = optionalString(intent.outcome);
+      if (outcome === "duplicate_purchase") return bad(outcome);
+      const intentId = optionalString(intent.payment_intent_id);
+      if (outcome !== "reserved" || !intentId
+        || normalizeAddress(String(intent.recipient ?? "")) !== destination
+        || Number(intent.amount_usdc_units) !== units
+        || Number(intent.offer_revision) !== revision
+        || String(intent.fulfillment_kind) !== fulfillmentKind) {
+        return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
+      }
+      return quote({ paymentIntentId: intentId, destination, amountUsd: units / 1_000_000, fulfillmentKind, offerRevision: revision });
     }
     return insertIntent(db, {
-      payer, moment, recipient: destination, units, productId, checkoutSessionId, offerRevision: revision,
+      payer, moment, recipient: destination, units, productId, offerRevision: revision,
     }, fulfillmentKind);
   }
 
@@ -110,13 +107,20 @@ export async function POST(req: Request) {
   if (moment === "subscribe") {
     const units = Number(creator.data.subscription_price_usdc_units);
     if (!positiveUnits(units)) return bad("bad_creator");
-    const existing = await db.from("subscriptions").select("expires_at")
-      .eq("creator_id", creatorId).eq("subscriber_address", payer).eq("view_mode", "monthly")
-      .order("expires_at", { ascending: false, nullsFirst: true }).limit(1).maybeSingle();
-    if (existing.error) return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
-    const expiry = existing.data?.expires_at;
-    if (existing.data && (expiry == null || new Date(String(expiry)).getTime() > Date.now())) return bad("duplicate_purchase");
-    return insertIntent(db, { payer, moment, recipient: creatorId, units, resource });
+    const reserved = await db.rpc("reserve_subscription_intent", {
+      p_payer: payer, p_creator_id: creatorId,
+    });
+    if (reserved.error || !reserved.data) return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
+    const intent = asRecord(Array.isArray(reserved.data) ? reserved.data[0] : reserved.data);
+    const outcome = optionalString(intent.outcome);
+    if (outcome === "duplicate_purchase") return bad(outcome);
+    const intentId = optionalString(intent.payment_intent_id);
+    if (outcome !== "reserved" || !intentId
+      || normalizeAddress(String(intent.recipient ?? "")) !== creatorId
+      || Number(intent.amount_usdc_units) !== units) {
+      return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
+    }
+    return quote({ paymentIntentId: intentId, destination: creatorId, amountUsd: units / 1_000_000, fulfillmentKind: "creator", offerRevision: 1 });
   }
 
   const units = usdToUnits(input.amountUsd);
@@ -161,7 +165,7 @@ function mockQuote(moment: PayableMoment, input: Record<string, unknown>, wallet
     const fulfillmentKind = product.productType === "merch" || product.productType === "physical" ? "physical" : "digital";
     const checkoutSessionId = optionalString(input.checkoutSessionId);
     if (fulfillmentKind === "physical" && !isMockCheckoutSessionValid(checkoutSessionId, walletAddress, product.id, 1)) return bad("checkout_required");
-    return quote({ paymentIntentId: mockPaymentIntentId("buy", product.id, checkoutSessionId), destination: product.creatorId, amountUsd: product.price, fulfillmentKind, offerRevision: 1 });
+    return quote({ paymentIntentId: mockPaymentIntentId("buy", walletAddress, product.id, checkoutSessionId), destination: product.creatorId, amountUsd: product.price, fulfillmentKind, offerRevision: 1 });
   }
   const creatorId = normalizeAddress(String(input.creatorId ?? ""));
   const amount = Number(input.amountUsd);

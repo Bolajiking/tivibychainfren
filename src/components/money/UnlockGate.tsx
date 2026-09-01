@@ -42,7 +42,7 @@ export function UnlockGate({
   const [step, setStep] = useState<"gate" | "checkout">("gate");
   const [door, setDoor] = useState<Door>("monthly");
   const [fundOpen, setFundOpen] = useState(false);
-  const { phase, run, reset, error } = usePaymentFlow();
+  const { phase, isBusy, run, reset, error } = usePaymentFlow();
   const { user, requireAuth } = useAuthIntent("viewer");
 
   const amount = door === "monthly" ? monthlyAmount : oneTimeAmount;
@@ -156,11 +156,11 @@ export function UnlockGate({
               </>
             ) : (
               <>
-                <Button size="lg" className="mt-3.5 w-full" onClick={pay}>
+                <Button size="lg" className="mt-3.5 w-full" onClick={pay} disabled={isBusy}>
                   {door === "monthly" ? "Confirm subscription" : "Unlock"} ·&nbsp;
                   <span className="receipt">${amount.toFixed(2)}</span>
                 </Button>
-                {error && <PaymentFailure className="mt-3" onRetry={pay} />}
+                {error && <PaymentFailure className="mt-3" onRetry={pay} retryDisabled={isBusy} />}
               </>
             )}
           </>

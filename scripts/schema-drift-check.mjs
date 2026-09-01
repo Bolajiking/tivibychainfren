@@ -70,6 +70,8 @@ const EXPECTATIONS = [
   ["0025", "column", "privy_transfer_actions", "transfer_key", "transfer attempt generations"],
   ["0025", "rpc", "reserve_one_time_unlock_intent", null, "single-flight one-time unlock quotes"],
   ["0025", "rpc", "reset_privy_transfer_attempt", null, "terminal transfer retry"],
+  ["0026", "rpc", "reserve_nonrepeatable_commerce_intent", null, "single-flight non-repeatable buy quotes"],
+  ["0026", "rpc", "reserve_subscription_intent", null, "single-flight subscription quotes"],
 ];
 
 async function loadEnv() {

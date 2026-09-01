@@ -48,7 +48,7 @@ export function TipSheet({
   const [message, setMessage] = useState("");
   const [fundOpen, setFundOpen] = useState(false);
   const [receipt, setReceipt] = useState<{ amount: number; ref: string } | null>(null);
-  const { phase, run, reset, error } = usePaymentFlow();
+  const { phase, isBusy, run, reset, error } = usePaymentFlow();
   const { user, requireAuth, getAuthedUser } = useAuthIntent("viewer");
   const insufficient = error === "insufficient_balance";
   const firstName = creatorName.split(" ")[0];
@@ -168,13 +168,13 @@ export function TipSheet({
                 Add money & send&nbsp;<span className="receipt">${amount.toFixed(2)}</span>
               </Button>
             ) : (
-              <Button size="lg" className="mt-3.5 w-full" onClick={send}>
+              <Button size="lg" className="mt-3.5 w-full" onClick={send} disabled={isBusy}>
                 Send&nbsp;<span className="receipt">${amount.toFixed(2)}</span>
               </Button>
             )}
 
             {error && !insufficient && (
-              <PaymentFailure className="mt-3" onRetry={send} />
+              <PaymentFailure className="mt-3" onRetry={send} retryDisabled={isBusy} />
             )}
           </>
         )}

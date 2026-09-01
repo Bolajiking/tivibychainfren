@@ -39,8 +39,8 @@ test("settlement sends only the server-issued intent id and transaction identity
 });
 
 test("mock payment intents preserve physical checkout identity", () => {
-  const id = settlement.mockPaymentIntentId("buy", "product:one", "checkout:one");
-  assert.deepEqual(settlement.parseMockPaymentIntentId(id), { moment: "buy", subject: "product:one", checkoutSessionId: "checkout:one" });
+  const id = settlement.mockPaymentIntentId("buy", payer.toUpperCase(), "product:one", "checkout:one");
+  assert.deepEqual(settlement.parseMockPaymentIntentId(id), { moment: "buy", payer, subject: "product:one", checkoutSessionId: "checkout:one" });
 });
 
 test("pending settlement survives serialization and stays bound to its payer", () => {
@@ -128,10 +128,11 @@ test("a changed server quote blocks the wallet send instead of silently charging
 
 test("local paid access is granted only after server settlement succeeds", async () => {
   const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
-  const settle = flow.indexOf("const settled = await settlePayment(settlement)");
+  const settle = flow.indexOf("const confirmation = await settleWithBestEffortRecovery(");
+  const result = flow.indexOf("const settled = confirmation.settlement", settle);
   const classify = flow.indexOf("classifyCommercePaymentResult(settled)", settle);
   const unlock = flow.indexOf("grantLocalAccess(unlockKeys)", settle);
-  assert.ok(settle >= 0 && classify > settle && unlock > classify);
+  assert.ok(settle >= 0 && result > settle && classify > result && unlock > classify);
 });
 
 test("USDC transfer matching binds contract, sender, recipient and exact quoted units", () => {
@@ -187,6 +188,7 @@ test("rollback-only database harness executes creator intent settlement and repl
 test("server quote and settlement routes use payment intents instead of browser prices", async () => {
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   const settle = await readFile(new URL("../src/app/api/payments/settle/route.ts", import.meta.url), "utf8");
+  const reservations = await readFile(new URL("../supabase/migrations/0026_payment_quote_integrity.sql", import.meta.url), "utf8");
   assert.match(quote, /payment_intents/);
   assert.match(quote, /subscription_price_usdc_units/);
   assert.match(quote, /one_time_price_usdc_units/);
@@ -196,15 +198,16 @@ test("server quote and settlement routes use payment intents instead of browser 
   assert.doesNotMatch(settle, /creator_id:\s*recipient/);
   assert.match(quote, /paid_users,view_mode,disabled,status/);
   assert.match(quote, /row\.data\?\.disabled/);
-  assert.match(quote, /inventory,allow_repeat_purchase/);
-  assert.match(quote, /commerce_purchase_claims/);
-  assert.match(quote, /product_unavailable/);
+  assert.match(quote, /status,allow_repeat_purchase/);
+  assert.match(quote, /reserve_nonrepeatable_commerce_intent/);
+  assert.match(reservations, /commerce_purchase_claims/);
   assert.match(quote, /duplicate_purchase/);
-  assert.match(quote, /ENABLE_MAINNET_PHYSICAL_COMMERCE/);
+  assert.doesNotMatch(quote, /ENABLE_MAINNET_PHYSICAL_COMMERCE/);
   assert.match(quote, /physical_payments_unavailable/);
   assert.match(quote, /paid_users/);
-  assert.match(quote, /subscriptions/);
-  assert.match(quote, /subscriber_address/);
+  assert.match(quote, /reserve_subscription_intent/);
+  assert.match(reservations, /from subscriptions/);
+  assert.match(reservations, /subscriber_address/);
 });
 
 test("receipt verification waits for configured confirmations", async () => {

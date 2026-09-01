@@ -53,17 +53,18 @@ function addressTopic(address: string): string {
   return `0x${address.toLowerCase().replace(/^0x/, "").padStart(64, "0")}`;
 }
 
-export function mockPaymentIntentId(moment: string, subject: string, checkoutSessionId?: string): string {
-  return ["mock-intent", moment, encodeURIComponent(subject), encodeURIComponent(checkoutSessionId ?? "")].join("|");
+export function mockPaymentIntentId(moment: string, payer: string, subject: string, checkoutSessionId?: string): string {
+  return ["mock-intent", moment, encodeURIComponent(payer.toLowerCase()), encodeURIComponent(subject), encodeURIComponent(checkoutSessionId ?? "")].join("|");
 }
 
-export function parseMockPaymentIntentId(value: string): { moment: string; subject: string; checkoutSessionId?: string } | null {
-  const [prefix, moment, encodedSubject, encodedCheckout, ...extra] = value.split("|");
-  if (prefix !== "mock-intent" || !moment || !encodedSubject || extra.length) return null;
+export function parseMockPaymentIntentId(value: string): { moment: string; payer: string; subject: string; checkoutSessionId?: string } | null {
+  const [prefix, moment, encodedPayer, encodedSubject, encodedCheckout, ...extra] = value.split("|");
+  if (prefix !== "mock-intent" || !moment || !encodedPayer || !encodedSubject || extra.length) return null;
   try {
+    const payer = decodeURIComponent(encodedPayer).toLowerCase();
     const subject = decodeURIComponent(encodedSubject);
     const checkoutSessionId = decodeURIComponent(encodedCheckout ?? "");
-    return { moment, subject, ...(checkoutSessionId ? { checkoutSessionId } : {}) };
+    return { moment, payer, subject, ...(checkoutSessionId ? { checkoutSessionId } : {}) };
   } catch { return null; }
 }
 

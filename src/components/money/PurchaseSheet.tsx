@@ -40,7 +40,7 @@ export function PurchaseSheet({
   /** Post-purchase capture (F3). Omitted when the fan already follows. */
   onFollow?: () => void;
 }) {
-  const { phase, run, retrySettlement, hasPendingSettlement, reset, error } = usePaymentFlow();
+  const { phase, isBusy, run, retrySettlement, hasPendingSettlement, reset, error } = usePaymentFlow();
   const { user, requireAuth } = useAuthIntent("viewer");
   const subscribed = useSession((s) => (product ? s.isSubscribed(product.creatorId) : false));
   const [fundOpen, setFundOpen] = useState(false);
@@ -211,11 +211,11 @@ export function PurchaseSheet({
                     Add money & buy
                   </Button>
                 ) : (
-                  <Button size="lg" className="mt-3.5 w-full" onClick={buy} disabled={creatingCheckout}>
+                  <Button size="lg" className="mt-3.5 w-full" onClick={buy} disabled={creatingCheckout || isBusy}>
                     {creatingCheckout ? "Saving delivery…" : <>Buy now ·&nbsp;<span className="receipt">${product.price.toFixed(2)} USDC</span></>}
                   </Button>
                 )}
-                {(error && !insufficient) || checkoutError ? <PaymentFailure className="mt-3" detail={checkoutError ?? error ?? undefined} onRetry={hasPendingSettlement ? retryPaidSettlement : buy} /> : null}
+                {(error && !insufficient) || checkoutError ? <PaymentFailure className="mt-3" detail={checkoutError ?? error ?? undefined} onRetry={hasPendingSettlement ? retryPaidSettlement : buy} retryDisabled={isBusy} /> : null}
               </>
             )}
           </>

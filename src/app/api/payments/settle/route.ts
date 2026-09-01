@@ -86,6 +86,9 @@ export async function POST(req: Request) {
 }
 
 function settleMockIntent(paymentIntentId: string, moment: PayableMoment, txHash: string, payer: string) {
+  const parsed = parseMockPaymentIntentId(paymentIntentId);
+  if (!parsed || parsed.moment !== moment) return bad("intent_not_found", 404);
+  if (parsed.payer !== payer) return bad("intent_not_owned", 403);
   if (moment !== "buy") {
     const result = settleMockCreatorPayment({ paymentIntentId, moment, txHash, payer });
     if (result.outcome === "intent_not_found") return bad(result.outcome, 404);
@@ -96,8 +99,6 @@ function settleMockIntent(paymentIntentId: string, moment: PayableMoment, txHash
     }
     return NextResponse.json({ ok: true, outcome: "settled", receiptRef: result.receiptRef });
   }
-  const parsed = parseMockPaymentIntentId(paymentIntentId);
-  if (!parsed || parsed.moment !== moment) return bad("intent_not_found", 404);
   return commerceResponse(settleMockCommercePayment({ txHash, payer, productId: parsed.subject, checkoutSessionId: parsed.checkoutSessionId }));
 }
 

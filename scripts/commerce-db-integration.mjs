@@ -176,6 +176,33 @@ BEGIN
     RAISE EXCEPTION 'duplicate unlock payment was not recorded for recovery';
   END IF;
 END $unlock_single_flight_test$;
+DO $nonrepeatable_buy_quote_test$
+DECLARE first_quote jsonb; second_quote jsonb;
+BEGIN
+  insert into products (id, creator_id, name, price, product_type, inventory, allow_repeat_purchase)
+    values ('single-flight-digital-product', '0x0000000000000000000000000000000000000002',
+      'Single flight download', 5, 'digital', null, false);
+  first_quote := reserve_nonrepeatable_commerce_intent(
+    '0x0000000000000000000000000000000000000012', 'single-flight-digital-product');
+  second_quote := reserve_nonrepeatable_commerce_intent(
+    '0x0000000000000000000000000000000000000012', 'single-flight-digital-product');
+  IF first_quote->>'payment_intent_id' IS NULL
+    OR first_quote->>'payment_intent_id' <> second_quote->>'payment_intent_id' THEN
+    RAISE EXCEPTION 'non-repeatable buy quote single intent failed: %, %', first_quote, second_quote;
+  END IF;
+END $nonrepeatable_buy_quote_test$;
+DO $subscription_quote_test$
+DECLARE first_quote jsonb; second_quote jsonb;
+BEGIN
+  first_quote := reserve_subscription_intent(
+    '0x0000000000000000000000000000000000000013', '0x0000000000000000000000000000000000000002');
+  second_quote := reserve_subscription_intent(
+    '0x0000000000000000000000000000000000000013', '0x0000000000000000000000000000000000000002');
+  IF first_quote->>'payment_intent_id' IS NULL
+    OR first_quote->>'payment_intent_id' <> second_quote->>'payment_intent_id' THEN
+    RAISE EXCEPTION 'subscription quote single intent failed: %, %', first_quote, second_quote;
+  END IF;
+END $subscription_quote_test$;
 DO $transfer_attempt_test$
 DECLARE first_attempt jsonb; follower_attempt jsonb; retry_attempt jsonb;
 BEGIN

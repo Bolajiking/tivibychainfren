@@ -4,6 +4,10 @@ import { readFile } from "node:fs/promises";
 
 await loadLocalEnv();
 
+if (process.env.ENABLE_MAINNET_PHYSICAL_COMMERCE !== undefined) {
+  fail("ENABLE_MAINNET_PHYSICAL_COMMERCE is retired; direct physical mainnet payments must remain disabled");
+}
+
 const rpcUrl = process.env.BASE_RPC_URL;
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -40,6 +44,11 @@ ok("production payment schema and atomic settlement procedures");
 
 const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
+const quoteSource = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
+if (quoteSource.includes("ENABLE_MAINNET_PHYSICAL_COMMERCE")
+  || !/fulfillmentKind\s*===\s*"physical"\)\s*\{?\s*return bad\("physical_payments_unavailable"\)/.test(quoteSource)) {
+  fail("production physical quotes are not unconditionally closed");
+}
 if (!paymentSource.includes("/api/payments/transfer")) fail("payments do not use Privy's Transfer API");
 if (/encodeFunctionData|erc20Abi|eth_sendTransaction/.test(paymentSource)) fail("payments still construct a raw EVM transfer");
 if (!transferSource.includes('asset: "usdc"') || !transferSource.includes('chain: "base"')) fail("Transfer API is not bound to Base USDC");

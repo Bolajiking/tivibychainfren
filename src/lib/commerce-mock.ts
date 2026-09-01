@@ -1,6 +1,7 @@
 import type { CommerceSettlementOutcome } from "@/lib/commerce";
 import { canTransitionPhysicalFulfilment } from "@/lib/commerce";
 import type { PhysicalFulfilmentStatus } from "@/lib/types";
+import { mockPaymentIntentId } from "@/lib/payment-settlement";
 
 /**
  * In-memory stand-in for the server-only commerce settlement RPC. It accepts
@@ -72,7 +73,10 @@ export function reserveMockCreatorPaymentIntent(input: MockCreatorIntentInput) {
   const activeId = accessKey ? activeUnlockIntents.get(accessKey) : undefined;
   if (activeId) return { outcome: "reserved" as const, paymentIntentId: activeId };
 
-  const paymentIntentId = `mock-creator-intent:${crypto.randomUUID()}`;
+  const subject = input.moment === "unlock" && input.resource
+    ? `${input.resource.kind}:${input.resource.playbackId}`
+    : input.moment === "tip" ? `${input.creatorId}:${crypto.randomUUID()}` : input.creatorId;
+  const paymentIntentId = mockPaymentIntentId(input.moment, payer, subject);
   creatorIntents.set(paymentIntentId, { payer, moment: input.moment, ...(accessKey ? { accessKey } : {}) });
   if (accessKey) activeUnlockIntents.set(accessKey, paymentIntentId);
   return { outcome: "reserved" as const, paymentIntentId };

@@ -176,9 +176,9 @@ test("payment quote keeps the destination out of public product projections", as
   const quoteRoute = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   assert.match(quoteRoute, /resolveOwner/);
   assert.match(quoteRoute, /creator_destination/);
-  assert.match(quoteRoute, /\.eq\("offer_revision", revision\)/);
-  assert.match(quoteRoute, /order_delivery_envelopes/);
-  assert.match(quoteRoute, /\.is\("deleted_at", null\)/);
+  assert.match(quoteRoute, /physical_payments_unavailable/);
+  assert.doesNotMatch(quoteRoute, /order_delivery_envelopes/,
+    "production quotes must not retain an irreversible direct physical-payment path");
 });
 
 test("physical fulfilment status transitions allow only the defined lifecycle", () => {

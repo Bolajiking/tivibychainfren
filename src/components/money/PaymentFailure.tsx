@@ -15,11 +15,13 @@ export function PaymentFailure({
   title = "That didn't go through",
   detail = "Your balance wasn't charged. The network dropped mid-payment — this happens on slow connections.",
   onRetry,
+  retryDisabled = false,
   className,
 }: {
   title?: string;
   detail?: string;
   onRetry?: () => void;
+  retryDisabled?: boolean;
   className?: string;
 }) {
   return (
@@ -33,7 +35,7 @@ export function PaymentFailure({
       <p className="text-[12.5px] leading-relaxed text-muted">{detail}</p>
       <div className="flex gap-2">
         {onRetry && (
-          <Button size="sm" className="flex-1" onClick={onRetry}>
+          <Button size="sm" className="flex-1" onClick={onRetry} disabled={retryDisabled}>
             Try again
           </Button>
         )}
