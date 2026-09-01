@@ -72,6 +72,11 @@ const EXPECTATIONS = [
   ["0025", "rpc", "reset_privy_transfer_attempt", null, "terminal transfer retry"],
   ["0026", "rpc", "reserve_nonrepeatable_commerce_intent", null, "single-flight non-repeatable buy quotes"],
   ["0026", "rpc", "reserve_subscription_intent", null, "single-flight subscription quotes"],
+  ["0027", "column", "settled_payments", "payment_intent_id", "durable payment-to-intent receipt binding"],
+  ["0027", "table", "payment_recovery_cases", null, "paid but unfulfilled payment recovery"],
+  ["0027", "rpc", "reserve_creator_payment_intent", null, "canonical creator-payment quote recovery"],
+  ["0027", "rpc", "reserve_commerce_payment_intent", null, "canonical commerce quote recovery"],
+  ["0027", "rpc", "finalize_payment_recovery", null, "durable late/unfulfillable payment outcome"],
 ];
 
 async function loadEnv() {

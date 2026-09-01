@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { useSession } from "@/lib/store/session";
 import { settlePayment } from "@/lib/payments";
-import { classifyCommercePaymentResult, clearPendingPayment, loadPendingPayment } from "@/lib/payment-recovery";
+import { classifyCommercePaymentResult, clearPendingPayment, loadPendingPayment, retryPendingSettlement } from "@/lib/payment-recovery";
 import { refreshBalance } from "@/lib/payments/refresh";
 
 /** Resumes post-transfer settlement after refresh without ever sending USDC again. */
@@ -21,10 +21,13 @@ export function PaymentRecoveryBridge() {
       if (!pending) return;
       recovering.current = true;
       try {
-        // Privy's token bridge mounts alongside this component. A short delay
-        // lets its effect register before the first authenticated retry.
-        await new Promise((resolve) => window.setTimeout(resolve, 750));
-        const result = await settlePayment(pending);
+        // Confirmation-only retries cover Privy token readiness and temporary
+        // network failures. The helper cannot invoke the transfer primitive.
+        const result = await retryPendingSettlement(
+          pending,
+          settlePayment,
+          (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+        );
         const classification = classifyCommercePaymentResult(result);
         if (classification.kind === "retryable" || cancelled) return;
         clearPendingPayment(pending.txHash);

@@ -79,9 +79,17 @@ BEGIN
     values ('00000000-0000-0000-0000-000000000023', '0x0000000000000000000000000000000000000001',
       'unlock', '0x0000000000000000000000000000000000000002', 7000000, 'video', 'paid-video-test');
   expired_result := settle_creator_payment('00000000-0000-0000-0000-000000000023', '0xexpired-payment-test', now() + interval '31 minutes');
-  IF expired_result->>'outcome' <> 'intent_expired' THEN RAISE EXCEPTION 'expired intent settled: %', expired_result; END IF;
-  IF EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash = '0xexpired-payment-test') THEN
-    RAISE EXCEPTION 'expired intent wrote a ledger entry';
+  IF expired_result->>'outcome' <> 'payment_recovery_required'
+    OR expired_result->>'recovery_reason' <> 'payment_arrived_after_expiry' THEN
+    RAISE EXCEPTION 'late payment was not queued for recovery: %', expired_result;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash = '0xexpired-payment-test'
+      AND commerce_outcome = 'payment_recovery_required') THEN
+    RAISE EXCEPTION 'late payment did not write its durable ledger entry';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM payment_recovery_cases WHERE tx_hash = '0xexpired-payment-test'
+      AND status = 'pending_manual') THEN
+    RAISE EXCEPTION 'late payment did not create a manual recovery case';
   END IF;
 END $creator_payment_test$;
 DO $payment_time_bounds_test$
@@ -127,11 +135,14 @@ BEGIN
   free_result := settle_creator_payment('00000000-0000-0000-0000-000000000026', '0xfree-unlock-test', now());
   monthly_result := settle_creator_payment('00000000-0000-0000-0000-000000000027', '0xmonthly-unlock-test', now());
   one_time_result := settle_creator_payment('00000000-0000-0000-0000-000000000028', '0xone-time-unlock-test', now());
-  IF free_result->>'outcome' <> 'resource_not_one_time' THEN RAISE EXCEPTION 'free unlock rejection failed: %', free_result; END IF;
-  IF monthly_result->>'outcome' <> 'resource_not_one_time' THEN RAISE EXCEPTION 'monthly unlock rejection failed: %', monthly_result; END IF;
+  IF free_result->>'outcome' <> 'payment_recovery_required'
+    OR free_result->>'recovery_reason' <> 'resource_not_one_time' THEN RAISE EXCEPTION 'free unlock rejection failed: %', free_result; END IF;
+  IF monthly_result->>'outcome' <> 'payment_recovery_required'
+    OR monthly_result->>'recovery_reason' <> 'resource_not_one_time' THEN RAISE EXCEPTION 'monthly unlock rejection failed: %', monthly_result; END IF;
   IF one_time_result->>'outcome' <> 'settled' THEN RAISE EXCEPTION 'one-time unlock success failed: %', one_time_result; END IF;
-  IF EXISTS (SELECT 1 FROM settled_payments WHERE tx_hash in ('0xfree-unlock-test', '0xmonthly-unlock-test')) THEN
-    RAISE EXCEPTION 'non-one-time unlock wrote a ledger entry';
+  IF (SELECT count(*) FROM settled_payments WHERE tx_hash in ('0xfree-unlock-test', '0xmonthly-unlock-test')
+      AND commerce_outcome = 'payment_recovery_required') <> 2 THEN
+    RAISE EXCEPTION 'non-one-time paid unlocks were not durably queued for recovery';
   END IF;
 END $unlock_mode_test$;
 DO $unlock_single_flight_test$
@@ -157,8 +168,9 @@ BEGIN
   second_result := settle_creator_payment('00000000-0000-0000-0000-000000000032', '0xduplicate-unlock-second', now());
   replay_result := settle_creator_payment('00000000-0000-0000-0000-000000000032', '0xduplicate-unlock-second', now());
   IF first_result->>'outcome' <> 'settled'
-    OR second_result->>'outcome' <> 'duplicate_payment_recovery_required'
-    OR replay_result->>'outcome' <> 'duplicate_payment_recovery_required' THEN
+    OR second_result->>'outcome' <> 'payment_recovery_required'
+    OR second_result->>'recovery_reason' <> 'duplicate_purchase_already_granted'
+    OR replay_result->>'outcome' <> 'payment_recovery_required' THEN
     RAISE EXCEPTION 'duplicate unlock recovery required failed: %, %, %', first_result, second_result, replay_result;
   END IF;
   IF (SELECT count(*) FROM subscriptions
@@ -172,7 +184,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM settled_payments
       WHERE tx_hash = '0xduplicate-unlock-second'
-        AND commerce_outcome = 'duplicate_payment_recovery_required') THEN
+        AND commerce_outcome = 'payment_recovery_required') THEN
     RAISE EXCEPTION 'duplicate unlock payment was not recorded for recovery';
   END IF;
 END $unlock_single_flight_test$;
@@ -203,6 +215,75 @@ BEGIN
     RAISE EXCEPTION 'subscription quote single intent failed: %, %', first_quote, second_quote;
   END IF;
 END $subscription_quote_test$;
+DO $stale_offer_quote_test$
+DECLARE first_resource jsonb; changed_resource jsonb; first_product jsonb; changed_product jsonb;
+BEGIN
+  insert into creators (creator_id, username, display_name)
+    values ('0x0000000000000000000000000000000000000014', 'payment-owner-two', 'Payment Owner Two');
+  insert into videos (playback_id, creator_id, title, view_mode, amount, one_time_price_usdc_units)
+    values ('reowned-video-test', '0x0000000000000000000000000000000000000002',
+      'Reowned video', 'one-time', 7, 7000000);
+  first_resource := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000015', 'unlock',
+    '0x0000000000000000000000000000000000000002', 7000000,
+    'video', 'reowned-video-test', null, null);
+  update videos set creator_id = '0x0000000000000000000000000000000000000014'
+    where playback_id = 'reowned-video-test';
+  changed_resource := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000015', 'unlock',
+    '0x0000000000000000000000000000000000000014', 7000000,
+    'video', 'reowned-video-test', null, null);
+  IF first_resource->>'payment_intent_id' IS NULL
+    OR changed_resource->>'outcome' <> 'offer_changed_pending' THEN
+    RAISE EXCEPTION 'reowned resource stale quote was reused or duplicated: %, %', first_resource, changed_resource;
+  END IF;
+
+  insert into products (id, creator_id, name, price, product_type, inventory, allow_repeat_purchase)
+    values ('changed-offer-product', '0x0000000000000000000000000000000000000002',
+      'Changed offer', 5, 'digital', null, true);
+  first_product := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000016', 'changed-offer-product');
+  update products set price = 6 where id = 'changed-offer-product';
+  changed_product := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000016', 'changed-offer-product');
+  IF first_product->>'payment_intent_id' IS NULL
+    OR changed_product->>'outcome' <> 'offer_changed_pending' THEN
+    RAISE EXCEPTION 'changed product stale quote was reused or duplicated: %, %', first_product, changed_product;
+  END IF;
+END $stale_offer_quote_test$;
+DO $settled_quote_recovery_test$
+DECLARE first_tip jsonb; recovered_tip jsonb; tip_settlement jsonb;
+  first_buy jsonb; recovered_buy jsonb; buy_settlement jsonb;
+BEGIN
+  first_tip := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000017', 'tip',
+    '0x0000000000000000000000000000000000000002', 2000000,
+    null, null, 'great stream', 'Recovery Fan');
+  tip_settlement := settle_creator_payment(
+    (first_tip->>'payment_intent_id')::uuid, '0xsettled-tip-recovery', now());
+  recovered_tip := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000017', 'tip',
+    '0x0000000000000000000000000000000000000002', 2000000,
+    null, null, 'great stream', 'Recovery Fan');
+  IF tip_settlement->>'outcome' <> 'settled'
+    OR recovered_tip->>'payment_intent_id' <> first_tip->>'payment_intent_id' THEN
+    RAISE EXCEPTION 'settled tip quote was not recovered: %, %, %', first_tip, tip_settlement, recovered_tip;
+  END IF;
+
+  insert into products (id, creator_id, name, price, product_type, inventory, allow_repeat_purchase)
+    values ('repeat-recovery-product', '0x0000000000000000000000000000000000000002',
+      'Repeat recovery', 4, 'digital', null, true);
+  first_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000018', 'repeat-recovery-product');
+  buy_settlement := settle_commerce_intent(
+    (first_buy->>'payment_intent_id')::uuid, '0xsettled-buy-recovery', now());
+  recovered_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000018', 'repeat-recovery-product');
+  IF buy_settlement->>'outcome' <> 'settled'
+    OR recovered_buy->>'payment_intent_id' <> first_buy->>'payment_intent_id' THEN
+    RAISE EXCEPTION 'settled repeat purchase quote was not recovered: %, %, %', first_buy, buy_settlement, recovered_buy;
+  END IF;
+END $settled_quote_recovery_test$;
 DO $transfer_attempt_test$
 DECLARE first_attempt jsonb; follower_attempt jsonb; retry_attempt jsonb;
 BEGIN

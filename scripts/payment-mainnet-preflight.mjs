@@ -10,14 +10,26 @@ if (process.env.ENABLE_MAINNET_PHYSICAL_COMMERCE !== undefined) {
 
 const rpcUrl = process.env.BASE_RPC_URL;
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const privyAppId = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+const privyAppSecret = process.env.PRIVY_APP_SECRET;
 const usdc = (process.env.NEXT_PUBLIC_BASE_USDC_CONTRACT ?? "").toLowerCase();
 const configuredChain = Number(process.env.NEXT_PUBLIC_BASE_CHAIN_ID);
 const PAYMENT_CONFIRMATIONS = positiveInteger(process.env.PAYMENT_CONFIRMATIONS, 2);
 
-for (const [name, value] of Object.entries({ BASE_RPC_URL: rpcUrl, NEXT_PUBLIC_SUPABASE_URL: supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: serviceKey, NEXT_PUBLIC_BASE_USDC_CONTRACT: usdc })) {
+for (const [name, value] of Object.entries({
+  BASE_RPC_URL: rpcUrl,
+  NEXT_PUBLIC_SUPABASE_URL: supabaseUrl,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: anonKey,
+  SUPABASE_SERVICE_ROLE_KEY: serviceKey,
+  NEXT_PUBLIC_PRIVY_APP_ID: privyAppId,
+  PRIVY_APP_SECRET: privyAppSecret,
+  NEXT_PUBLIC_BASE_USDC_CONTRACT: usdc,
+})) {
   if (!value) fail(`${name} is missing`);
 }
+if (!supabaseUrl || !anonKey) fail("mock mode would be enabled; real Supabase browser credentials are required");
 if (configuredChain !== 8453) fail(`configured chain is ${configuredChain}, expected Base mainnet 8453`);
 if (!/^0x[a-f0-9]{40}$/.test(usdc)) fail("USDC contract is malformed");
 
@@ -34,13 +46,18 @@ const schemaResponse = await fetch(`${supabaseUrl}/rest/v1/`, {
 });
 if (!schemaResponse.ok) fail(`Supabase schema request failed (${schemaResponse.status})`);
 const schema = await schemaResponse.json();
-for (const table of ["payment_intents", "commerce_checkout_sessions", "commerce_entitlements", "commerce_purchase_claims", "order_delivery_envelopes"]) {
+for (const table of ["payment_intents", "privy_transfer_actions", "payment_recovery_cases", "commerce_checkout_sessions", "commerce_entitlements", "commerce_purchase_claims", "order_delivery_envelopes"]) {
   if (!schema.paths?.[`/${table}`]) fail(`production schema is missing table ${table}`);
 }
-for (const procedure of ["settle_commerce_payment", "settle_creator_payment", "settle_commerce_intent"]) {
+for (const procedure of [
+  "settle_commerce_payment", "settle_creator_payment", "settle_commerce_intent",
+  "reserve_privy_transfer_attempt", "reset_privy_transfer_attempt", "reserve_one_time_unlock_intent",
+  "reserve_nonrepeatable_commerce_intent", "reserve_subscription_intent",
+  "reserve_creator_payment_intent", "reserve_commerce_payment_intent", "finalize_payment_recovery",
+]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
-ok("production payment schema and atomic settlement procedures");
+ok("production payment schema and atomic settlement procedures through migration 0027");
 
 const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");

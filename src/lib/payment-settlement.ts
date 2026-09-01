@@ -18,7 +18,8 @@ export interface SettlementRequestArgs {
 
 export type SettlementResponse =
   | { ok: true; outcome?: "settled"; orderId?: string; receiptRef?: string }
-  | { ok: false; error: string; outcome?: Exclude<CommerceSettlementOutcome, "settled">; receiptRef?: string };
+  | { ok: false; error: string; outcome?: Exclude<CommerceSettlementOutcome, "settled">; receiptRef?: string;
+      recoveryReason?: string; recoveryStatus?: string };
 
 export function settlementRequest(args: SettlementRequestArgs) {
   return {
@@ -86,7 +87,10 @@ export function settlementResponse(value: unknown): SettlementResponse {
   const error = errorFromResponse(value) ?? "settle_failed";
   const outcome = commerceOutcomeFromResponse(value);
   const receiptRef = stringField(value, "receiptRef");
-  return { ok: false, error, ...(outcome ? { outcome } : {}), ...(receiptRef ? { receiptRef } : {}) };
+  const recoveryReason = stringField(value, "recoveryReason");
+  const recoveryStatus = stringField(value, "recoveryStatus");
+  return { ok: false, error, ...(outcome ? { outcome } : {}), ...(receiptRef ? { receiptRef } : {}),
+    ...(recoveryReason ? { recoveryReason } : {}), ...(recoveryStatus ? { recoveryStatus } : {}) };
 }
 
 function stringField(value: unknown, key: string): string | undefined {
@@ -110,5 +114,5 @@ function commerceOutcomeFromResponse(value: unknown): Exclude<CommerceSettlement
   const outcome = (value as { outcome?: unknown }).outcome;
   return outcome === "duplicate_purchase" || outcome === "oversold" || outcome === "checkout_expired"
     || outcome === "delivery_required" || outcome === "price_or_product_changed"
-    || outcome === "duplicate_payment_recovery_required" ? outcome : undefined;
+    || outcome === "duplicate_payment_recovery_required" || outcome === "payment_recovery_required" ? outcome : undefined;
 }

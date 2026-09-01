@@ -14,6 +14,7 @@ import {
   loadPendingPaymentAction,
   runBestEffortLocalEffects,
   savePendingPaymentAction,
+  samePendingSettlement,
   settleWithBestEffortRecovery,
   samePendingPaymentAction,
   type PendingPaymentAction,
@@ -100,7 +101,7 @@ export function usePaymentFlow() {
         const existing = pendingSettlement ?? loadPendingPayment(activeUser.walletAddress);
         if (existing) {
           setPendingSettlement(existing);
-          if (existing.moment !== moment) {
+          if (!samePendingSettlement(existing, { moment, amountUsd, recipient, resource, product, checkoutSessionId })) {
             setPhase("error");
             setErrorCode("payment_pending");
             setError(paymentErrorMessage("payment_pending"));
@@ -308,8 +309,12 @@ function paymentErrorMessage(code: string): string {
       return "Add delivery details before completing this purchase.";
     case "price_or_product_changed":
       return "This offer changed. Refresh and try again.";
+    case "offer_changed_pending":
+      return "This offer changed while a previous payment is still recoverable. Wait for confirmation before paying again.";
     case "duplicate_payment_recovery_required":
       return "Payment received, but access was already active. Keep your receipt while support resolves the duplicate payment.";
+    case "payment_recovery_required":
+      return "Payment received. The offer changed before confirmation, so your receipt is queued for a refund or manual resolution.";
     case "subscription_required":
       return "Subscribe to this channel before buying this drop.";
     case "server_unconfigured":

@@ -108,6 +108,38 @@ export function samePendingPaymentAction(
   return (pending.checkoutSessionId ?? null) === (requested.checkoutSessionId ?? null);
 }
 
+/** A mined transfer may only resume the exact checkout/action that created it. */
+export function samePendingSettlement(
+  pending: PendingSettlement,
+  requested: Parameters<typeof samePendingPaymentAction>[1],
+) {
+  return samePendingPaymentAction(pending as PendingPaymentAction, requested);
+}
+
+/**
+ * Retry only the idempotent settlement confirmation. No transfer primitive is
+ * accepted here, which makes it impossible for automatic recovery to resend
+ * USDC while Privy auth or the network is still becoming ready.
+ */
+export async function retryPendingSettlement(
+  pending: PendingSettlement,
+  settle: (value: PendingSettlement) => Promise<SettlementResponse>,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  maxAttempts = 5,
+): Promise<SettlementResponse> {
+  let result: SettlementResponse = { ok: false, error: "settle_unreachable" };
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      result = await settle(pending);
+    } catch {
+      result = { ok: false, error: "settle_unreachable" };
+    }
+    if (classifyCommercePaymentResult(result).kind !== "retryable") return result;
+    if (attempt + 1 < maxAttempts) await sleep(750 * (2 ** attempt));
+  }
+  return result;
+}
+
 export function serializePendingTransfer(pending: PendingTransfer): string {
   return JSON.stringify(pending);
 }

@@ -78,7 +78,12 @@ export async function withdrawToAddress(amountUsd: number, destination: string):
     recipient: destination,
     amountUsd,
   };
-  savePendingTransfer(pending);
+  // A withdrawal has no commerce quote to rediscover after a refresh. Do not
+  // open the wallet unless its stable request identity is recoverable locally;
+  // the server durably reserves the same identity before provider creation.
+  if (!savePendingTransfer(pending)) {
+    return { ok: false, error: "Secure withdrawal recovery is unavailable in this browser." };
+  }
   try {
     const txHash = await sendUsdcPayment({
       payerAddress: u.walletAddress,

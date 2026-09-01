@@ -9,6 +9,9 @@ import { asRecord } from "@/lib/input-normalizers";
 const PRIVY_API = "https://api.privy.io";
 const ACTION_TIMEOUT_MS = 45_000;
 const ACTION_POLL_MS = 1_500;
+// Leave enough time for authorization, provider submission, Base inclusion,
+// and the configured receipt confirmation window before the quote expires.
+const PAYMENT_INTENT_SEND_SAFETY_MS = 2 * 60_000;
 
 type IntentRow = {
   id: string;
@@ -142,7 +145,8 @@ export async function POST(req: Request) {
     if (phase === "status") {
       return existing ? recoverTransferAttempt(db, existing, appId, appSecret) : bad("transfer_not_found", 404);
     }
-    if (intentExpiresAt !== null && (!Number.isFinite(intentExpiresAt) || intentExpiresAt <= Date.now())) {
+    if (intentExpiresAt !== null && (!Number.isFinite(intentExpiresAt)
+      || intentExpiresAt <= Date.now() + PAYMENT_INTENT_SEND_SAFETY_MS)) {
       return bad("intent_expired", 409);
     }
 

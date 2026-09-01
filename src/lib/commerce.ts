@@ -23,7 +23,8 @@ export type CommerceSettlementOutcome =
   | "checkout_expired"
   | "delivery_required"
   | "price_or_product_changed"
-  | "duplicate_payment_recovery_required";
+  | "duplicate_payment_recovery_required"
+  | "payment_recovery_required";
 
 export const PHYSICAL_FULFILMENT_TRANSITIONS: Readonly<
   Record<PhysicalFulfilmentStatus, readonly PhysicalFulfilmentStatus[]>
@@ -89,5 +90,7 @@ export function resolveCommerceSettlementOutcome(outcome: CommerceSettlementOutc
       return { kind: "price_or_product_changed" };
     case "duplicate_payment_recovery_required":
       return { kind: "duplicate_payment_recovery_required" };
+    case "payment_recovery_required":
+      return { kind: "payment_recovery_required" };
   }
 }

@@ -69,7 +69,6 @@ export async function POST(req: Request) {
   const expiresAt = new Date(intent.expires_at);
   if (!Number.isFinite(createdAt.getTime()) || !Number.isFinite(expiresAt.getTime())) return bad("invalid_payment_intent", 500);
   if (verified.blockTimestamp < createdAt) return bad("tx_before_intent", 409);
-  if (verified.blockTimestamp > expiresAt) return bad("intent_expired", 409);
   const paidAt = verified.blockTimestamp.toISOString();
 
   if (moment === "buy") {
@@ -80,8 +79,14 @@ export async function POST(req: Request) {
 
   const rpc = await db.rpc("settle_creator_payment", { p_payment_intent_id: paymentIntentId, p_tx_hash: txHash, p_paid_at: paidAt });
   if (rpc.error) return NextResponse.json({ ok: false, error: "settle_failed" }, { status: 500 });
-  const outcome = optionalString(asRecord(Array.isArray(rpc.data) ? rpc.data[0] : rpc.data).outcome) ?? "settle_failed";
-  if (outcome !== "settled") return NextResponse.json({ ok: false, error: outcome, outcome, receiptRef: txHash }, { status: 409 });
+  const rpcResult = asRecord(Array.isArray(rpc.data) ? rpc.data[0] : rpc.data);
+  const outcome = optionalString(rpcResult.outcome) ?? "settle_failed";
+  if (outcome !== "settled") {
+    const recoveryReason = optionalString(rpcResult.recovery_reason);
+    const recoveryStatus = optionalString(rpcResult.recovery_status);
+    return NextResponse.json({ ok: false, error: outcome, outcome, receiptRef: txHash,
+      ...(recoveryReason ? { recoveryReason } : {}), ...(recoveryStatus ? { recoveryStatus } : {}) }, { status: 409 });
+  }
   return NextResponse.json({ ok: true, outcome: "settled", receiptRef: txHash });
 }
 
@@ -102,20 +107,25 @@ function settleMockIntent(paymentIntentId: string, moment: PayableMoment, txHash
   return commerceResponse(settleMockCommercePayment({ txHash, payer, productId: parsed.subject, checkoutSessionId: parsed.checkoutSessionId }));
 }
 
-function readRpcResult(value: unknown, receiptRef: string): { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string } {
+function readRpcResult(value: unknown, receiptRef: string): { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string; recoveryReason?: string; recoveryStatus?: string } {
   const record = asRecord(Array.isArray(value) ? value[0] : value);
   const candidate = record.outcome;
   const outcome = isCommerceOutcome(candidate) ? candidate : "price_or_product_changed";
   const orderId = optionalString(record.order_id);
-  return { outcome, ...(orderId ? { orderId } : {}), receiptRef };
+  const recoveryReason = optionalString(record.recovery_reason);
+  const recoveryStatus = optionalString(record.recovery_status);
+  return { outcome, ...(orderId ? { orderId } : {}), receiptRef,
+    ...(recoveryReason ? { recoveryReason } : {}), ...(recoveryStatus ? { recoveryStatus } : {}) };
 }
 
-function commerceResponse(result: { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string }) {
+function commerceResponse(result: { outcome: CommerceSettlementOutcome; orderId?: string; receiptRef?: string; recoveryReason?: string; recoveryStatus?: string }) {
   const ok = result.outcome === "settled";
   return NextResponse.json({
     ok, outcome: result.outcome,
     ...(result.orderId ? { orderId: result.orderId } : {}),
     ...(result.receiptRef ? { receiptRef: result.receiptRef } : {}),
+    ...(result.recoveryReason ? { recoveryReason: result.recoveryReason } : {}),
+    ...(result.recoveryStatus ? { recoveryStatus: result.recoveryStatus } : {}),
     ...(!ok ? { error: result.outcome } : {}),
   }, { status: ok ? 200 : 409 });
 }
@@ -123,7 +133,7 @@ function commerceResponse(result: { outcome: CommerceSettlementOutcome; orderId?
 function isCommerceOutcome(value: unknown): value is CommerceSettlementOutcome {
   return value === "settled" || value === "duplicate_purchase" || value === "oversold"
     || value === "checkout_expired" || value === "delivery_required" || value === "price_or_product_changed"
-    || value === "duplicate_payment_recovery_required";
+    || value === "duplicate_payment_recovery_required" || value === "payment_recovery_required";
 }
 function payableMoment(value: unknown): PayableMoment | null {
   return value === "unlock" || value === "subscribe" || value === "tip" || value === "buy" ? value : null;
