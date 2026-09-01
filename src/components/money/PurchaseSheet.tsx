@@ -18,7 +18,7 @@ import { approxLocal } from "@/lib/fx";
 import { getAccessToken } from "@/lib/auth/privy-bridge";
 import { MOCK_MODE } from "@/lib/config";
 import { purchaseReceiptDetail, purchaseReceiptTitle, resolvedFulfillmentKind } from "@/lib/commerce-ui";
-import { loadPendingPaymentAction } from "@/lib/payment-recovery";
+import { loadPendingPayment, loadPendingPaymentAction } from "@/lib/payment-recovery";
 import type { Product } from "@/lib/types";
 
 /**
@@ -73,7 +73,7 @@ export function PurchaseSheet({
     setCheckoutError(null);
     let checkoutSessionId: string | undefined;
     if (fulfillmentKind === "physical") {
-      const pending = loadPendingPaymentAction(activeUser.walletAddress);
+      const pending = loadPendingPayment(activeUser.walletAddress) ?? loadPendingPaymentAction(activeUser.walletAddress);
       if (pending?.moment === "buy" && pending.product?.id === product!.id && pending.checkoutSessionId) {
         checkoutSessionId = pending.checkoutSessionId;
       } else if (!pending) {

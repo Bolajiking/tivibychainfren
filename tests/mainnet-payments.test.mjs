@@ -92,9 +92,10 @@ test("physical pending actions recover only the exact checkout and delivery enve
   assert.doesNotMatch(flow, /\.\.\.pendingSettlement,\s*\.\.\.\(checkoutSessionId/,
     "settlement retry must never replace the intent's original checkout identity");
   const pendingLookup = sheet.indexOf("loadPendingPaymentAction(");
+  const paidPendingLookup = sheet.indexOf("loadPendingPayment(");
   const checkoutCreate = sheet.indexOf("await createCheckout(");
-  assert.ok(pendingLookup >= 0 && checkoutCreate > pendingLookup,
-    "physical UI must recover the saved checkout before creating another delivery envelope");
+  assert.ok(pendingLookup >= 0 && paidPendingLookup >= 0 && checkoutCreate > pendingLookup && checkoutCreate > paidPendingLookup,
+    "physical UI must recover saved pre-transfer and paid settlement checkouts before creating another delivery envelope");
 });
 
 test("every payment surface settles a persisted transaction before another send", async () => {

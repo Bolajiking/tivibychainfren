@@ -97,19 +97,77 @@ test("a client claiming digital cannot bypass a physical server quote before tra
   assert.doesNotMatch(flow.slice(0, sendIndex), /validateCommerceCheckout\(product/);
 });
 
-test("physical mock checkout rejects stale revisions and missing delivery binding", () => {
+test("physical mock checkout sessions are unique, immutable, and revision-bound", () => {
+  commerceMock.resetMockCommerceForTests();
   const buyer = "0x1111111111111111111111111111111111111111";
-  assert.equal(commerceMock.isMockCheckoutSessionValid(`mock-checkout:${buyer}:physical:1:delivery`, buyer, "physical", 1), true);
-  assert.equal(commerceMock.isMockCheckoutSessionValid(`mock-checkout:${buyer}:physical:0:delivery`, buyer, "physical", 1), false);
-  assert.equal(commerceMock.isMockCheckoutSessionValid(`mock-checkout:${buyer}:physical:1`, buyer, "physical", 1), false);
+  const seller = "0x2222222222222222222222222222222222222222";
+  const first = commerceMock.createMockCheckoutSession({
+    productId: "physical", buyerAddress: buyer, offerRevision: 1,
+    delivery: { name: "First buyer", address: "1 Original", city: "Lagos", country: "Nigeria" },
+  });
+  const second = commerceMock.createMockCheckoutSession({
+    productId: "physical", buyerAddress: buyer, offerRevision: 1,
+    delivery: { name: "Changed buyer", address: "2 Replacement", city: "Abuja", country: "Nigeria" },
+  });
+
+  assert.notEqual(first.id, second.id, "each delivery envelope needs a unique checkout identity");
+  assert.equal(commerceMock.isMockCheckoutSessionValid(first.id, buyer, "physical", 1), true);
+  assert.equal(commerceMock.isMockCheckoutSessionValid(first.id, buyer, "physical", 2), false);
+  assert.equal(commerceMock.isMockCheckoutSessionValid("mock-checkout:missing", buyer, "physical", 1), false);
+
+  const settled = commerceMock.settleMockCommercePayment({
+    txHash: "0xoriginal", payer: buyer, productId: "physical", checkoutSessionId: first.id,
+    mockOffer: { sellerAddress: seller, name: "Hoodie", amount: 20, fulfillmentKind: "physical", imageColor: "#111111" },
+  });
+  assert.equal(settled.outcome, "settled");
+  assert.equal(commerceMock.getMockOrder(settled.orderId, [buyer]).delivery.address, "1 Original",
+    "settlement must retain the original session envelope after the form changes");
+  assert.equal("delivery" in commerceMock.listMockOrders([buyer])[0], false, "order lists must not leak delivery data");
+});
+
+test("mock one-time unlocks use one intent, one transfer identity, and durable settlement outcomes", async () => {
+  commerceMock.resetMockCommerceForTests();
+  const buyer = "0x1111111111111111111111111111111111111111";
+  const otherBuyer = "0x3333333333333333333333333333333333333333";
+  const request = {
+    moment: "unlock", payer: buyer, creatorId: "0x2222222222222222222222222222222222222222",
+    amountUsd: 2, resource: { kind: "video", playbackId: "video-one" },
+  };
+  const first = commerceMock.reserveMockCreatorPaymentIntent(request);
+  const concurrent = commerceMock.reserveMockCreatorPaymentIntent(request);
+  assert.equal(first.outcome, "reserved");
+  assert.equal(concurrent.paymentIntentId, first.paymentIntentId, "concurrent quotes must converge on one intent");
+
+  const firstHash = await settlementAdapter.mockTransferHash(first.paymentIntentId);
+  const retryHash = await settlementAdapter.mockTransferHash(first.paymentIntentId);
+  assert.equal(retryHash, firstHash, "a retry must reuse the transfer identity derived from the intent");
+
+  assert.equal(commerceMock.settleMockCreatorPayment({
+    paymentIntentId: first.paymentIntentId, moment: "unlock", txHash: firstHash, payer: otherBuyer,
+  }).outcome, "intent_not_owned");
+  assert.equal(commerceMock.settleMockCreatorPayment({
+    paymentIntentId: first.paymentIntentId, moment: "unlock", txHash: firstHash, payer: buyer,
+  }).outcome, "settled");
+  assert.equal(commerceMock.settleMockCreatorPayment({
+    paymentIntentId: first.paymentIntentId, moment: "unlock", txHash: firstHash, payer: buyer,
+  }).outcome, "settled", "same intent and transaction replay must be idempotent");
+  const duplicateHash = await settlementAdapter.mockTransferHash(`${first.paymentIntentId}:duplicate`);
+  assert.equal(commerceMock.settleMockCreatorPayment({
+    paymentIntentId: first.paymentIntentId, moment: "unlock", txHash: duplicateHash, payer: buyer,
+  }).outcome, "duplicate_payment_recovery_required");
+  assert.equal(commerceMock.reserveMockCreatorPaymentIntent(request).outcome, "duplicate_purchase",
+    "paid access must prevent another one-time quote");
 });
 
 test("mock settlement requests carry the supported wallet identity header", async () => {
   const source = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
   assert.match(source, /x-tvinbio-wallet/);
+  assert.doesNotMatch(source, /MOCK_MODE\s*&&\s*args\.moment\s*!==\s*"buy"/,
+    "mock unlocks must use the authenticated settlement route");
   const route = await readFile(new URL("../src/app/api/payments/settle/route.ts", import.meta.url), "utf8");
   assert.match(route, /resolveOwner\(req, body\)/);
   assert.match(route, /settleMockCommercePayment/);
+  assert.match(route, /settleMockCreatorPayment/);
 });
 
 test("payment quote keeps the destination out of public product projections", async () => {

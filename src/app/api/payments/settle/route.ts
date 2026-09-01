@@ -5,7 +5,7 @@ import { MOCK_MODE } from "@/lib/config";
 import { normalizeAddress, isEvmAddress, matchesAny } from "@/lib/access";
 import { resolveOwner, authError } from "@/lib/auth/owner";
 import { asRecord } from "@/lib/input-normalizers";
-import { settleMockCommercePayment } from "@/lib/commerce-mock";
+import { settleMockCommercePayment, settleMockCreatorPayment } from "@/lib/commerce-mock";
 import type { CommerceSettlementOutcome } from "@/lib/commerce";
 import { parseMockPaymentIntentId } from "@/lib/payment-settlement";
 
@@ -86,9 +86,18 @@ export async function POST(req: Request) {
 }
 
 function settleMockIntent(paymentIntentId: string, moment: PayableMoment, txHash: string, payer: string) {
+  if (moment !== "buy") {
+    const result = settleMockCreatorPayment({ paymentIntentId, moment, txHash, payer });
+    if (result.outcome === "intent_not_found") return bad(result.outcome, 404);
+    if (result.outcome === "intent_not_owned") return bad(result.outcome, 403);
+    if (result.outcome === "intent_mismatch" || result.outcome === "intent_already_settled") return bad(result.outcome, 409);
+    if (result.outcome === "duplicate_payment_recovery_required") {
+      return commerceResponse({ outcome: result.outcome, receiptRef: result.receiptRef });
+    }
+    return NextResponse.json({ ok: true, outcome: "settled", receiptRef: result.receiptRef });
+  }
   const parsed = parseMockPaymentIntentId(paymentIntentId);
   if (!parsed || parsed.moment !== moment) return bad("intent_not_found", 404);
-  if (moment !== "buy") return NextResponse.json({ ok: true, outcome: "settled", receiptRef: txHash });
   return commerceResponse(settleMockCommercePayment({ txHash, payer, productId: parsed.subject, checkoutSessionId: parsed.checkoutSessionId }));
 }
 

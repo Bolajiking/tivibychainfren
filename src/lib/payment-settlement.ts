@@ -67,6 +67,12 @@ export function parseMockPaymentIntentId(value: string): { moment: string; subje
   } catch { return null; }
 }
 
+/** Stable fake chain identity for retries of one mock intent or withdrawal request. */
+export async function mockTransferHash(identity: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`tvinbio-mock-transfer:${identity}`));
+  return `0x${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
 export function settlementResponse(value: unknown): SettlementResponse {
   if (isOkResponse(value)) {
     return {

@@ -2,7 +2,7 @@ import { isAddress } from "viem";
 import { MOCK_MODE } from "@/lib/config";
 import { getAccessToken, getAuthorizationSigner } from "@/lib/auth/privy-bridge";
 import type { MoneyMoment } from "@/lib/types";
-import { settlementRequest, settlementResponse, type SettlementRequestArgs, type SettlementResponse } from "@/lib/payment-settlement";
+import { mockTransferHash, settlementRequest, settlementResponse, type SettlementRequestArgs, type SettlementResponse } from "@/lib/payment-settlement";
 
 /**
  * The single ERC-20-transfer primitive. Every money moment funnels through it.
@@ -28,8 +28,7 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
 
   if (MOCK_MODE) {
     await delay(900);
-    const rand = Math.random().toString(16).slice(2).padEnd(64, "0").slice(0, 64);
-    return `0x${rand}`;
+    return mockTransferHash(args.paymentIntentId ?? args.requestId ?? crypto.randomUUID());
   }
 
   const token = await getAccessToken();
@@ -160,15 +159,12 @@ export function getCommerceQuote(productId: string, walletAddress: string, check
 /**
  * Server-side trust gate. POSTs the txHash to /api/payments/settle, which
  * verifies the transfer on-chain (reads the Base receipt) before writing DB
- * state. Buy settlements always use the route, including mock mode, so mock
- * behavior has the same durable outcome contract as production.
+ * state. Mock payments also use the route so they exercise the same durable
+ * outcome contract as production.
  * Returns ok when access/record is confirmed; otherwise preserves the server's
  * reason so the UI can show the right recovery path.
  */
 export async function settlePayment(args: SettleArgs): Promise<SettlePaymentResult> {
-  // Tip/unlock/subscribe retain their established mock behavior. Commerce buys
-  // deliberately do not short-circuit: they exercise the checkout/settle route.
-  if (MOCK_MODE && args.moment !== "buy") return { ok: true };
   try {
     const token = await getAccessToken();
     const res = await fetch("/api/payments/settle", {

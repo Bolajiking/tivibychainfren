@@ -3,7 +3,7 @@ import { MOCK_MODE } from "@/lib/config";
 import { resolveOwner, authError } from "@/lib/auth/owner";
 import { supabaseAdmin } from "@/lib/db/client";
 import { products } from "@/lib/mock/seed";
-import { isMockCheckoutSessionValid } from "@/lib/commerce-mock";
+import { isMockCheckoutSessionValid, reserveMockCreatorPaymentIntent } from "@/lib/commerce-mock";
 import { normalizeAddress, isEvmAddress } from "@/lib/access";
 import { asRecord } from "@/lib/input-normalizers";
 import { mockPaymentIntentId } from "@/lib/payment-settlement";
@@ -166,7 +166,12 @@ function mockQuote(moment: PayableMoment, input: Record<string, unknown>, wallet
   const creatorId = normalizeAddress(String(input.creatorId ?? ""));
   const amount = Number(input.amountUsd);
   if (!isEvmAddress(creatorId) || !Number.isFinite(amount) || amount <= 0) return bad("bad_amount");
-  return quote({ paymentIntentId: mockPaymentIntentId(moment, creatorId), destination: creatorId, amountUsd: amount, fulfillmentKind: "creator", offerRevision: 1 });
+  const resource = parseResource(input.resource);
+  const reserved = reserveMockCreatorPaymentIntent({
+    payer: walletAddress, moment, creatorId, amountUsd: amount, ...(resource ? { resource } : {}),
+  });
+  if (reserved.outcome !== "reserved") return bad(reserved.outcome);
+  return quote({ paymentIntentId: reserved.paymentIntentId, destination: creatorId, amountUsd: amount, fulfillmentKind: "creator", offerRevision: 1 });
 }
 
 function quote(value: { paymentIntentId: string; destination: string; amountUsd: number; fulfillmentKind: string; offerRevision: number }) {

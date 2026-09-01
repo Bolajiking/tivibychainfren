@@ -26,7 +26,7 @@ export async function POST(req: Request) {
     if (!product || !canCreateCheckout(buyerAddress, { status: product.status, fulfillmentKind: physical ? "physical" : "digital" })) return bad("bad_product");
     const binding = checkoutBinding(buyerAddress, { id: product.id, status: product.status, fulfillmentKind: "physical", offerRevision: 1 });
     if (!binding) return bad("bad_product");
-    const session = createMockCheckoutSession({ productId: product.id, buyerAddress, delivery });
+    const session = createMockCheckoutSession({ productId: product.id, buyerAddress, offerRevision: binding.offerRevision, delivery });
     return NextResponse.json(buyerSafeCheckoutReceipt({ id: session.id, ...binding }));
   }
 

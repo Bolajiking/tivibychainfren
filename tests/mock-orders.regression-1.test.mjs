@@ -9,7 +9,7 @@ test("a mock physical checkout settles into an actionable seller order", () => {
   mock.resetMockCommerceForTests();
   const buyer = "0xfa9d000000000000000000000000000000000001";
   const seller = "0xadaadaadaadaadaadaadaadaadaadaadaadaadaa";
-  const session = mock.createMockCheckoutSession({ productId: "physical-product", buyerAddress: buyer, delivery: { name: "Ada", address: "1 Main", city: "Lagos", country: "Nigeria" } });
+  const session = mock.createMockCheckoutSession({ productId: "physical-product", buyerAddress: buyer, offerRevision: 1, delivery: { name: "Ada", address: "1 Main", city: "Lagos", country: "Nigeria" } });
   const result = mock.settleMockCommercePayment({ txHash: "0xtx", payer: buyer, productId: "physical-product", checkoutSessionId: session.id, mockOffer: { sellerAddress: seller, name: "Hoodie", amount: 40, fulfillmentKind: "physical", imageColor: "#222222" } });
   assert.equal(result.outcome, "settled");
   const order = mock.listMockOrders([seller])[0];

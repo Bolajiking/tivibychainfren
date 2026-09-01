@@ -23,8 +23,13 @@ export interface MockCommerceSettlementResult {
 
 const byTransaction = new Map<string, MockCommerceSettlementResult>();
 const purchases = new Set<string>();
-const checkoutSessions = new Map<string, { productId: string; buyerAddress: string; delivery: Record<string, string> }>();
+const checkoutSessions = new Map<string, { productId: string; buyerAddress: string; offerRevision: number; delivery: Record<string, string> }>();
 const orders = new Map<string, MockOrder>();
+const creatorIntents = new Map<string, MockCreatorIntent>();
+const activeUnlockIntents = new Map<string, string>();
+const grantedUnlocks = new Set<string>();
+const creatorSettlementsByIntent = new Map<string, { txHash: string; result: MockCreatorSettlementResult }>();
+const creatorSettlementsByTransaction = new Map<string, { paymentIntentId: string; result: MockCreatorSettlementResult }>();
 
 type MockOrder = {
   id: string; productId: string; buyerAddress: string; sellerAddress: string; amount: number; txHash: string;
@@ -32,10 +37,82 @@ type MockOrder = {
   fulfillmentStatus: PhysicalFulfilmentStatus | null; delivery?: Record<string, string>;
 };
 
-export function createMockCheckoutSession(input: { productId: string; buyerAddress: string; delivery: Record<string, string> }) {
-  const id = `mock-checkout:${input.buyerAddress.toLowerCase()}:${input.productId}:1:delivery`;
+type MockCreatorIntent = {
+  payer: string;
+  moment: "unlock" | "subscribe" | "tip";
+  accessKey?: string;
+};
+
+type MockCreatorIntentInput = {
+  payer: string;
+  moment: "unlock" | "subscribe" | "tip";
+  creatorId: string;
+  amountUsd: number;
+  resource?: { kind: "stream" | "video"; playbackId: string };
+};
+
+type MockCreatorSettlementResult = {
+  outcome: "settled" | "duplicate_payment_recovery_required" | "intent_not_found" | "intent_not_owned" | "intent_mismatch" | "intent_already_settled";
+  receiptRef?: string;
+};
+
+export function createMockCheckoutSession(input: { productId: string; buyerAddress: string; offerRevision: number; delivery: Record<string, string> }) {
+  const id = `mock-checkout:${crypto.randomUUID()}`;
   checkoutSessions.set(id, { ...input, buyerAddress: input.buyerAddress.toLowerCase(), delivery: { ...input.delivery } });
   return { id };
+}
+
+export function reserveMockCreatorPaymentIntent(input: MockCreatorIntentInput) {
+  const payer = input.payer.toLowerCase();
+  const accessKey = input.moment === "unlock" && input.resource
+    ? `${payer}:${input.resource.kind}:${input.resource.playbackId}`
+    : undefined;
+  if (input.moment === "unlock" && !accessKey) return { outcome: "bad_resource" as const };
+  if (accessKey && grantedUnlocks.has(accessKey)) return { outcome: "duplicate_purchase" as const };
+  const activeId = accessKey ? activeUnlockIntents.get(accessKey) : undefined;
+  if (activeId) return { outcome: "reserved" as const, paymentIntentId: activeId };
+
+  const paymentIntentId = `mock-creator-intent:${crypto.randomUUID()}`;
+  creatorIntents.set(paymentIntentId, { payer, moment: input.moment, ...(accessKey ? { accessKey } : {}) });
+  if (accessKey) activeUnlockIntents.set(accessKey, paymentIntentId);
+  return { outcome: "reserved" as const, paymentIntentId };
+}
+
+export function settleMockCreatorPayment(input: {
+  paymentIntentId: string;
+  moment: "unlock" | "subscribe" | "tip";
+  txHash: string;
+  payer: string;
+}): MockCreatorSettlementResult {
+  const intent = creatorIntents.get(input.paymentIntentId);
+  if (!intent) return { outcome: "intent_not_found" };
+  if (intent.payer !== input.payer.toLowerCase()) return { outcome: "intent_not_owned" };
+  if (intent.moment !== input.moment) return { outcome: "intent_mismatch" };
+
+  const transaction = creatorSettlementsByTransaction.get(input.txHash);
+  if (transaction) {
+    return transaction.paymentIntentId === input.paymentIntentId ? transaction.result : { outcome: "intent_mismatch" };
+  }
+  const settledIntent = creatorSettlementsByIntent.get(input.paymentIntentId);
+  if (settledIntent) {
+    if (settledIntent.txHash === input.txHash) return settledIntent.result;
+    const result: MockCreatorSettlementResult = input.moment === "unlock"
+      ? { outcome: "duplicate_payment_recovery_required", receiptRef: input.txHash }
+      : { outcome: "intent_already_settled", receiptRef: input.txHash };
+    creatorSettlementsByTransaction.set(input.txHash, { paymentIntentId: input.paymentIntentId, result });
+    return result;
+  }
+  if (intent.accessKey && grantedUnlocks.has(intent.accessKey)) {
+    const result: MockCreatorSettlementResult = { outcome: "duplicate_payment_recovery_required", receiptRef: input.txHash };
+    creatorSettlementsByTransaction.set(input.txHash, { paymentIntentId: input.paymentIntentId, result });
+    return result;
+  }
+
+  const result: MockCreatorSettlementResult = { outcome: "settled", receiptRef: input.txHash };
+  creatorSettlementsByIntent.set(input.paymentIntentId, { txHash: input.txHash, result });
+  creatorSettlementsByTransaction.set(input.txHash, { paymentIntentId: input.paymentIntentId, result });
+  if (intent.accessKey) grantedUnlocks.add(intent.accessKey);
+  return result;
 }
 
 export function settleMockCommercePayment(input: MockCommerceSettlementInput): MockCommerceSettlementResult {
@@ -74,9 +151,9 @@ export function settleMockCommercePayment(input: MockCommerceSettlementInput): M
 }
 
 export function isMockCheckoutSessionValid(sessionId: string | undefined, payer: string, productId: string, offerRevision: number) {
-  if (sessionId !== `mock-checkout:${payer.toLowerCase()}:${productId}:${offerRevision}:delivery`) return false;
+  if (!sessionId) return false;
   const stored = checkoutSessions.get(sessionId);
-  return !stored || (stored.productId === productId && stored.buyerAddress === payer.toLowerCase());
+  return Boolean(stored && stored.productId === productId && stored.buyerAddress === payer.toLowerCase() && stored.offerRevision === offerRevision);
 }
 
 export function listMockOrders(walletAddresses: string[]) {
@@ -107,4 +184,9 @@ export function resetMockCommerceForTests() {
   purchases.clear();
   checkoutSessions.clear();
   orders.clear();
+  creatorIntents.clear();
+  activeUnlockIntents.clear();
+  grantedUnlocks.clear();
+  creatorSettlementsByIntent.clear();
+  creatorSettlementsByTransaction.clear();
 }
