@@ -101,6 +101,21 @@ test("throwing browser storage never prevents immediate server settlement", asyn
   const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
   assert.match(flow, /payment_recovery_unavailable/,
     "the UI must warn only when an unpersisted real transfer also fails settlement");
+  const afterTransfer = flow.indexOf("transferSent = true");
+  const settlementCall = flow.indexOf("await settleWithBestEffortRecovery(", afterTransfer);
+  const localLedgerUpdate = flow.indexOf("finishLocalPayment(", afterTransfer);
+  assert.ok(afterTransfer >= 0 && settlementCall > afterTransfer,
+    "the full payment flow must attempt settlement after a real transfer");
+  assert.ok(localLedgerUpdate > settlementCall,
+    "persisted local balance/history updates must happen only after server settlement");
+  assert.equal(typeof recovery.runBestEffortLocalEffects, "function");
+  const effects = [];
+  recovery.runBestEffortLocalEffects([
+    () => { effects.push("ledger"); throw new DOMException("full", "QuotaExceededError"); },
+    () => { effects.push("access"); },
+  ]);
+  assert.deepEqual(effects, ["ledger", "access"],
+    "one failed local persistence update must not block the remaining post-settlement UI updates");
 });
 
 test("mock intent schema binds payer and gives two digital buyers distinct transfers and orders", async () => {

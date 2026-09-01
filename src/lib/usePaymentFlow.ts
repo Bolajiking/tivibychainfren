@@ -12,6 +12,7 @@ import {
   clearPendingPaymentAction,
   loadPendingPayment,
   loadPendingPaymentAction,
+  runBestEffortLocalEffects,
   savePendingPaymentAction,
   settleWithBestEffortRecovery,
   samePendingPaymentAction,
@@ -195,7 +196,6 @@ export function usePaymentFlow() {
           // fallible settlement request so retries can never send USDC again.
           setPendingSettlement(settlement);
           clearPendingPaymentAction(paymentAction.paymentIntentId);
-          finishLocalPayment(settlement, settlement.product?.name, recipientName);
           const confirmation = await settleWithBestEffortRecovery(
             settlement,
             settlePayment,
@@ -204,7 +204,10 @@ export function usePaymentFlow() {
           const settled = confirmation.settlement;
           const classification = classifyCommercePaymentResult(settled);
           if (classification.kind === "retryable") throw new Error(classification.error);
-          grantLocalAccess(unlockKeys);
+          runBestEffortLocalEffects([
+            () => finishLocalPayment(settlement, settlement.product?.name, recipientName),
+            () => grantLocalAccess(unlockKeys),
+          ]);
 
           setPhase("success");
           setPendingSettlement(null);

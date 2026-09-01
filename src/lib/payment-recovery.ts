@@ -139,6 +139,13 @@ export async function settleWithBestEffortRecovery<T>(
   return { persisted, settlement };
 }
 
+/** Server settlement is canonical; persisted client projections must never undo it. */
+export function runBestEffortLocalEffects(effects: Array<() => void>) {
+  for (const effect of effects) {
+    try { effect(); } catch { /* server settlement remains authoritative */ }
+  }
+}
+
 function readPaymentStorage(key: string): string | null {
   if (typeof window === "undefined") return null;
   try { return window.localStorage.getItem(key); } catch { return null; }
