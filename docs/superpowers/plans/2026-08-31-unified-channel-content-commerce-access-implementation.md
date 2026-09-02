@@ -12,10 +12,10 @@
 
 ## File map
 
-- `supabase/migrations/0023_access_domains.sql`: new follow, plan, grant, content-policy, entitlement, migration-audit, and compatibility structures.
-- `supabase/migrations/0024_access_settlement.sql`: one-time plan/content quote and atomic settlement functions plus legacy mirrors.
-- `supabase/migrations/0025_recurring_access.sql`: recurring agreements, attempts, locking, lifecycle constraints, and renewal settlement.
-- `supabase/migrations/0026_store_scope_cleanup.sql`: archive legacy Store membership/live products, reject non-physical/digital Store writes, and remove subscriber gating.
+- `supabase/migrations/0031_access_domains.sql`: new follow, plan, grant, content-policy, entitlement, migration-audit, and compatibility structures.
+- `supabase/migrations/0032_access_settlement.sql`: one-time plan/content quote and atomic settlement functions plus legacy mirrors.
+- `supabase/migrations/0033_recurring_access.sql`: recurring agreements, attempts, locking, lifecycle constraints, and renewal settlement.
+- `supabase/migrations/0034_store_scope_cleanup.sql`: archive legacy Store membership/live products, reject non-physical/digital Store writes, and remove subscriber gating.
 - `src/lib/access-model.ts`: shared access-policy, plan, grant, and entitlement types plus pure validation.
 - `src/lib/access-resolver.ts`: authoritative pure playback decision and reason codes.
 - `src/lib/access-repository.ts`: server-only narrow Supabase reads for the resolver.
@@ -109,7 +109,7 @@ Run: `git add src/lib/access-model.ts src/lib/types.ts tests/access-model.test.m
 ### Task 3: Add the access-domain schema and safe migration
 
 **Files:**
-- Create: `supabase/migrations/0023_access_domains.sql`
+- Create: `supabase/migrations/0031_access_domains.sql`
 - Create: `scripts/access-migration-check.mjs`
 - Create: `tests/access-migrations.test.mjs`
 - Modify: `scripts/schema-drift-check.mjs`
@@ -122,7 +122,7 @@ Assert the migration creates `channel_follows`, `channel_access_plans`, `channel
 - [ ] **Step 2: Verify failure**
 
 Run: `node --test tests/access-migrations.test.mjs`
-Expected: FAIL because migration `0023` is absent.
+Expected: FAIL because migration `0031` is absent.
 
 - [ ] **Step 3: Implement additive tables and migration**
 
@@ -155,7 +155,7 @@ creator/admin resolves it; the migration must never guess a broader policy.
 Run: `node --test tests/access-migrations.test.mjs && npm run typecheck`
 Expected: PASS.
 
-Run: `git add supabase/migrations/0023_access_domains.sql scripts/access-migration-check.mjs scripts/schema-drift-check.mjs tests/access-migrations.test.mjs package.json package-lock.json && git commit -m "feat: add scoped access schema and migration"`
+Run: `git add supabase/migrations/0031_access_domains.sql scripts/access-migration-check.mjs scripts/schema-drift-check.mjs tests/access-migrations.test.mjs package.json package-lock.json && git commit -m "feat: add scoped access schema and migration"`
 
 ### Task 4: Build the authoritative access resolver
 
@@ -301,7 +301,7 @@ Run: `git add src/lib/content-policies.ts src/app/api/content src/components/das
 ### Task 8: Add exact-scope one-time checkout and settlement
 
 **Files:**
-- Create: `supabase/migrations/0024_access_settlement.sql`
+- Create: `supabase/migrations/0032_access_settlement.sql`
 - Modify: `src/app/api/payments/quote/route.ts`
 - Modify: `src/app/api/payments/settle/route.ts`
 - Modify: `src/lib/payment-settlement.ts`
@@ -350,12 +350,12 @@ Deployment preflight must fail when `CRON_SECRET` or this schedule is absent.
 Run: `node --test tests/access-settlement.test.mjs tests/mainnet-payments.test.mjs && npm run typecheck`
 Expected: PASS.
 
-Run: `git add supabase/migrations/0024_access_settlement.sql src/app/api/payments/quote/route.ts src/app/api/payments/settle/route.ts src/app/api/internal/payments/reconcile/route.ts src/lib/payment-settlement.ts src/lib/payments.ts scripts/reconcile-pending-access.mjs tests/access-settlement.test.mjs && git commit -m "feat: settle and recover access by exact scope"`
+Run: `git add supabase/migrations/0032_access_settlement.sql src/app/api/payments/quote/route.ts src/app/api/payments/settle/route.ts src/app/api/internal/payments/reconcile/route.ts src/lib/payment-settlement.ts src/lib/payments.ts scripts/reconcile-pending-access.mjs tests/access-settlement.test.mjs && git commit -m "feat: settle and recover access by exact scope"`
 
 ### Task 9: Implement recurring Base membership agreements
 
 **Files:**
-- Create: `supabase/migrations/0025_recurring_access.sql`
+- Create: `supabase/migrations/0033_recurring_access.sql`
 - Create: `src/lib/recurring-access.ts`
 - Create: `src/lib/base-spend-permissions.ts`
 - Create: `src/app/api/memberships/agreements/route.ts`
@@ -410,12 +410,12 @@ and never shortens the current paid-through date or redirects its recipient.
 Run: `node --test tests/recurring-access.test.mjs && npm run typecheck && npm run lint`
 Expected: PASS.
 
-Run: `git add supabase/migrations/0025_recurring_access.sql src/lib/recurring-access.ts src/lib/base-spend-permissions.ts src/app/api/memberships src/app/api/channels/'[username]'/access/route.ts src/app/api/channels/'[username]'/plans/'[planId]'/retire/route.ts src/app/api/internal/memberships scripts/recurring-mainnet-preflight.mjs tests/recurring-access.test.mjs vercel.json package.json package-lock.json && git commit -m "feat: add bounded recurring Base memberships"`
+Run: `git add supabase/migrations/0033_recurring_access.sql src/lib/recurring-access.ts src/lib/base-spend-permissions.ts src/app/api/memberships src/app/api/channels/'[username]'/access/route.ts src/app/api/channels/'[username]'/plans/'[planId]'/retire/route.ts src/app/api/internal/memberships scripts/recurring-mainnet-preflight.mjs tests/recurring-access.test.mjs vercel.json package.json package-lock.json && git commit -m "feat: add bounded recurring Base memberships"`
 
 ### Task 10: Enforce physical/digital-only Store scope
 
 **Files:**
-- Create: `supabase/migrations/0026_store_scope_cleanup.sql`
+- Create: `supabase/migrations/0034_store_scope_cleanup.sql`
 - Modify: `src/lib/types.ts`
 - Modify: `src/lib/creator-products.ts`
 - Modify: `src/lib/commerce.ts`
@@ -451,7 +451,7 @@ Delete Store membership helpers and playback resource intents. The form offers `
 Run: `node --test tests/store-scope.test.mjs tests/commerce.test.mjs tests/creator-products.test.mjs tests/commerce-db-integration.test.mjs && npm run typecheck`
 Expected: PASS and `rg 'membership|live|subsOnly|Subscribers only' src/components/dashboard/StoreManager.tsx src/lib/creator-products.ts` finds no Store access option.
 
-Run: `git add supabase/migrations/0026_store_scope_cleanup.sql supabase/seed.sql src/lib/types.ts src/lib/creator-products.ts src/lib/commerce.ts src/lib/db/map.ts src/components/dashboard/StoreManager.tsx src/components/money/PurchaseSheet.tsx src/app/api/products tests/store-scope.test.mjs tests/commerce.test.mjs tests/creator-products.test.mjs && git commit -m "fix: isolate Store physical and digital goods"`
+Run: `git add supabase/migrations/0034_store_scope_cleanup.sql supabase/seed.sql src/lib/types.ts src/lib/creator-products.ts src/lib/commerce.ts src/lib/db/map.ts src/components/dashboard/StoreManager.tsx src/components/money/PurchaseSheet.tsx src/app/api/products tests/store-scope.test.mjs tests/commerce.test.mjs tests/creator-products.test.mjs && git commit -m "fix: isolate Store physical and digital goods"`
 
 ### Task 11: Complete viewer unlock and Purchases experiences
 
