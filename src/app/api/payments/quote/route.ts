@@ -23,8 +23,10 @@ export async function POST(req: Request) {
   const input = asRecord(body);
   const moment = payableMoment(input.moment);
   if (!moment) return bad("unknown_moment");
+  const clientOperationId = safeOperationId(input.clientOperationId);
+  if (!clientOperationId) return bad("bad_operation_id");
 
-  if (MOCK_MODE) return mockQuote(moment, input, owner.walletAddress);
+  if (MOCK_MODE) return mockQuote(moment, input, owner.walletAddress, clientOperationId);
 
   const db = supabaseAdmin();
   if (!db) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
@@ -50,7 +52,7 @@ export async function POST(req: Request) {
     // Unified reservation supersedes reserve_nonrepeatable_commerce_intent and
     // also protects repeatable items from a lost-response double charge.
     const reserved = await db.rpc("reserve_commerce_payment_intent", {
-      p_payer: payer, p_product_id: productId,
+      p_payer: payer, p_product_id: productId, p_client_operation_id: clientOperationId,
     });
     return reservedQuote(reserved, { destination, units, fulfillmentKind, revision });
   }
@@ -80,6 +82,7 @@ export async function POST(req: Request) {
       p_payer: payer, p_moment: moment, p_recipient: creatorId, p_amount_usdc_units: units,
       p_resource_kind: resource.kind, p_resource_id: resource.playbackId,
       p_message: null, p_sender: null,
+      p_client_operation_id: clientOperationId,
     });
     return reservedQuote(reserved, { destination, units, fulfillmentKind: "creator", revision: 1 });
   }
@@ -92,6 +95,7 @@ export async function POST(req: Request) {
     const reserved = await db.rpc("reserve_creator_payment_intent", {
       p_payer: payer, p_moment: moment, p_recipient: creatorId, p_amount_usdc_units: units,
       p_resource_kind: null, p_resource_id: null, p_message: null, p_sender: null,
+      p_client_operation_id: clientOperationId,
     });
     return reservedQuote(reserved, { destination: creatorId, units, fulfillmentKind: "creator", revision: 1 });
   }
@@ -108,6 +112,7 @@ export async function POST(req: Request) {
     p_resource_kind: resource?.kind ?? null, p_resource_id: resource?.playbackId ?? null,
     p_message: optionalString(input.message)?.slice(0, 500) ?? null,
     p_sender: optionalString(input.sender)?.slice(0, 80) ?? null,
+    p_client_operation_id: clientOperationId,
   });
   return reservedQuote(reserved, { destination: creatorId, units, fulfillmentKind: "creator", revision: 1 });
 }
@@ -133,7 +138,7 @@ function reservedQuote(
     amountUsd: expected.units / 1_000_000, fulfillmentKind: expected.fulfillmentKind, offerRevision: expected.revision });
 }
 
-function mockQuote(moment: PayableMoment, input: Record<string, unknown>, walletAddress: string) {
+function mockQuote(moment: PayableMoment, input: Record<string, unknown>, walletAddress: string, clientOperationId: string) {
   if (moment === "buy") {
     const productId = optionalString(input.productId);
     const product = products.find((item) => item.id === productId);
@@ -141,14 +146,14 @@ function mockQuote(moment: PayableMoment, input: Record<string, unknown>, wallet
     const fulfillmentKind = product.productType === "merch" || product.productType === "physical" ? "physical" : "digital";
     const checkoutSessionId = optionalString(input.checkoutSessionId);
     if (fulfillmentKind === "physical" && !isMockCheckoutSessionValid(checkoutSessionId, walletAddress, product.id, 1)) return bad("checkout_required");
-    return quote({ paymentIntentId: mockPaymentIntentId("buy", walletAddress, product.id, checkoutSessionId), destination: product.creatorId, amountUsd: product.price, fulfillmentKind, offerRevision: 1 });
+    return quote({ paymentIntentId: mockPaymentIntentId("buy", walletAddress, product.id, checkoutSessionId, clientOperationId), destination: product.creatorId, amountUsd: product.price, fulfillmentKind, offerRevision: 1 });
   }
   const creatorId = normalizeAddress(String(input.creatorId ?? ""));
   const amount = Number(input.amountUsd);
   if (!isEvmAddress(creatorId) || !Number.isFinite(amount) || amount <= 0) return bad("bad_amount");
   const resource = parseResource(input.resource);
   const reserved = reserveMockCreatorPaymentIntent({
-    payer: walletAddress, moment, creatorId, amountUsd: amount, ...(resource ? { resource } : {}),
+    payer: walletAddress, moment, creatorId, amountUsd: amount, clientOperationId, ...(resource ? { resource } : {}),
   });
   if (reserved.outcome !== "reserved") return bad(reserved.outcome);
   return quote({ paymentIntentId: reserved.paymentIntentId, destination: creatorId, amountUsd: amount, fulfillmentKind: "creator", offerRevision: 1 });
@@ -159,6 +164,11 @@ function quote(value: { paymentIntentId: string; destination: string; amountUsd:
 }
 function bad(error: string, status = 400) { return NextResponse.json({ ok: false, error }, { status }); }
 function optionalString(value: unknown) { return typeof value === "string" && value.trim() ? value.trim() : undefined; }
+function safeOperationId(value: unknown) {
+  const operationId = optionalString(value);
+  return operationId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId)
+    ? operationId.toLowerCase() : undefined;
+}
 function positiveUnits(value: number) { return Number.isSafeInteger(value) && value > 0; }
 function usdToUnits(value: unknown) {
   const amount = Number(value);

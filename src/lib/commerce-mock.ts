@@ -27,6 +27,7 @@ const purchases = new Set<string>();
 const checkoutSessions = new Map<string, { productId: string; buyerAddress: string; offerRevision: number; delivery: Record<string, string> }>();
 const orders = new Map<string, MockOrder>();
 const creatorIntents = new Map<string, MockCreatorIntent>();
+const creatorIntentsByOperation = new Map<string, string>();
 const activeUnlockIntents = new Map<string, string>();
 const grantedUnlocks = new Set<string>();
 const creatorSettlementsByIntent = new Map<string, { txHash: string; result: MockCreatorSettlementResult }>();
@@ -49,6 +50,7 @@ type MockCreatorIntentInput = {
   moment: "unlock" | "subscribe" | "tip";
   creatorId: string;
   amountUsd: number;
+  clientOperationId: string;
   resource?: { kind: "stream" | "video"; playbackId: string };
 };
 
@@ -65,19 +67,20 @@ export function createMockCheckoutSession(input: { productId: string; buyerAddre
 
 export function reserveMockCreatorPaymentIntent(input: MockCreatorIntentInput) {
   const payer = input.payer.toLowerCase();
+  const operationKey = `${payer}:${input.clientOperationId.toLowerCase()}`;
+  const priorOperation = creatorIntentsByOperation.get(operationKey);
+  if (priorOperation) return { outcome: "reserved" as const, paymentIntentId: priorOperation };
   const accessKey = input.moment === "unlock" && input.resource
     ? `${payer}:${input.resource.kind}:${input.resource.playbackId}`
     : undefined;
   if (input.moment === "unlock" && !accessKey) return { outcome: "bad_resource" as const };
   if (accessKey && grantedUnlocks.has(accessKey)) return { outcome: "duplicate_purchase" as const };
-  const activeId = accessKey ? activeUnlockIntents.get(accessKey) : undefined;
-  if (activeId) return { outcome: "reserved" as const, paymentIntentId: activeId };
-
   const subject = input.moment === "unlock" && input.resource
     ? `${input.resource.kind}:${input.resource.playbackId}`
-    : input.moment === "tip" ? `${input.creatorId}:${crypto.randomUUID()}` : input.creatorId;
-  const paymentIntentId = mockPaymentIntentId(input.moment, payer, subject);
+    : input.creatorId;
+  const paymentIntentId = mockPaymentIntentId(input.moment, payer, subject, undefined, input.clientOperationId);
   creatorIntents.set(paymentIntentId, { payer, moment: input.moment, ...(accessKey ? { accessKey } : {}) });
+  creatorIntentsByOperation.set(operationKey, paymentIntentId);
   if (accessKey) activeUnlockIntents.set(accessKey, paymentIntentId);
   return { outcome: "reserved" as const, paymentIntentId };
 }
@@ -189,6 +192,7 @@ export function resetMockCommerceForTests() {
   checkoutSessions.clear();
   orders.clear();
   creatorIntents.clear();
+  creatorIntentsByOperation.clear();
   activeUnlockIntents.clear();
   grantedUnlocks.clear();
   creatorSettlementsByIntent.clear();

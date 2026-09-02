@@ -42,6 +42,7 @@ export function UnlockGate({
   const [step, setStep] = useState<"gate" | "checkout">("gate");
   const [door, setDoor] = useState<Door>("monthly");
   const [fundOpen, setFundOpen] = useState(false);
+  const [recoveryReceipt, setRecoveryReceipt] = useState<string | null>(null);
   const { phase, isBusy, run, reset, error } = usePaymentFlow();
   const { user, requireAuth } = useAuthIntent("viewer");
 
@@ -56,11 +57,12 @@ export function UnlockGate({
       resource: resource ? { ...resource, viewMode: door } : undefined,
       recipientName: creatorName,
     });
-    if (tx) onUnlocked(door);
+    if (tx?.outcome === "settled") onUnlocked(door);
+    else if (tx) setRecoveryReceipt(tx.receiptRef ?? tx.txHash);
   }
 
   function close(v: boolean) {
-    if (!v) { setStep("gate"); reset(); }
+    if (!v) { setStep("gate"); setRecoveryReceipt(null); reset(); }
     onOpenChange(v);
   }
 
@@ -71,6 +73,15 @@ export function UnlockGate({
       <Sheet open={open} onOpenChange={close} title="Choose how to watch">
         {phase === "preparing" || phase === "confirming" ? (
           <PaymentProgress phase={phase} amountUsd={amount} label={door === "monthly" ? "subscription" : "unlock"} />
+        ) : phase === "success" && recoveryReceipt ? (
+          <div className="pb-2">
+            <div className="font-display text-[20px] font-semibold">Payment received</div>
+            <p className="mt-2 text-[13px] text-muted">
+              Access could not be granted automatically. Your receipt is saved and the payment is queued for recovery or refund review.
+            </p>
+            <div className="receipt mt-3 break-all rounded-xl bg-white/[0.05] p-3 text-[11px] text-faint">{recoveryReceipt}</div>
+            <Button size="lg" className="mt-4 w-full" onClick={() => close(false)}>Close</Button>
+          </div>
         ) : phase === "success" ? (
           <div className="pb-2">
             <SuccessBurst

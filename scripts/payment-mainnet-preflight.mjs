@@ -58,6 +58,12 @@ for (const procedure of [
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
 ok("production payment schema and atomic settlement procedures through migration 0027");
+const intentSchema = schema.definitions?.payment_intents ?? schema.components?.schemas?.payment_intents;
+const intentSchemaText = JSON.stringify(intentSchema ?? {});
+if (!intentSchemaText.includes("client_operation_id") || !intentSchemaText.includes("superseded_at")) {
+  fail("production payment_intents is missing operation-integrity columns from migration 0028");
+}
+ok("durable client payment operations through migration 0028");
 
 const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");

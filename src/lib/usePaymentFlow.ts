@@ -8,6 +8,7 @@ import { useSession, type WalletTxKind } from "@/lib/store/session";
 import type { MoneyMoment, PaymentPhase } from "@/lib/types";
 import {
   classifyCommercePaymentResult,
+  createClientPaymentOperationId,
   clearPendingPayment,
   clearPendingPaymentAction,
   loadPendingPayment,
@@ -17,6 +18,7 @@ import {
   samePendingSettlement,
   settleWithBestEffortRecovery,
   samePendingPaymentAction,
+  shouldGrantLocalAccess,
   type PendingPaymentAction,
   type PendingSettlement,
 } from "@/lib/payment-recovery";
@@ -113,6 +115,7 @@ export function usePaymentFlow() {
             const classification = classifyCommercePaymentResult(settled);
             if (classification.kind === "retryable") throw new Error(classification.error);
             clearPendingPayment(existing.txHash);
+            clearPendingPaymentAction(existing.paymentIntentId);
             setPendingSettlement(null);
             setPhase("success");
             return {
@@ -133,6 +136,7 @@ export function usePaymentFlow() {
         try {
           const existingAction = loadPendingPaymentAction(activeUser.walletAddress);
           let paymentAction: PendingPaymentAction;
+          let actionPersisted = existingAction !== null;
           if (existingAction) {
             if (!samePendingPaymentAction(existingAction, { moment, amountUsd, recipient, resource, product, checkoutSessionId })) {
               throw new Error("payment_pending");
@@ -142,8 +146,10 @@ export function usePaymentFlow() {
             if (!Number.isFinite(amountUsd) || amountUsd <= 0) throw new Error("bad_amount");
             if (moment !== "fund" && activeUser.balanceUsd < amountUsd) throw new Error("insufficient_balance");
             if (moment === "buy" && !product) throw new Error("bad_product");
+            const clientOperationId = createClientPaymentOperationId();
             const quote = await getPaymentQuote({
               moment: moment as Exclude<MoneyMoment, "fund">,
+              clientOperationId,
               walletAddress: activeUser.walletAddress,
               amountUsd,
               creatorId: recipient,
@@ -168,6 +174,7 @@ export function usePaymentFlow() {
             if (activeUser.balanceUsd < paymentAmount) throw new Error("insufficient_balance");
             paymentAction = {
               moment,
+              clientOperationId,
               paymentIntentId: quote.paymentIntentId,
               payer: activeUser.walletAddress,
               recipient: paymentRecipient,
@@ -179,13 +186,17 @@ export function usePaymentFlow() {
               sender,
             };
           }
-          savePendingPaymentAction(paymentAction);
+          if (!actionPersisted) {
+            actionPersisted = savePendingPaymentAction(paymentAction);
+          }
+          if (!actionPersisted) throw new Error("payment_identity_unavailable");
           setPhase("preparing");
           const txHash = await sendUsdcPayment({
             payerAddress: paymentAction.payer,
             recipientAddress: paymentAction.recipient,
             amountUsd: paymentAction.amountUsd,
             paymentIntentId: paymentAction.paymentIntentId,
+            clientOperationId: paymentAction.clientOperationId,
           });
           transferSent = true;
 
@@ -196,29 +207,35 @@ export function usePaymentFlow() {
           // From this point onward the transfer is real. Preserve it before any
           // fallible settlement request so retries can never send USDC again.
           setPendingSettlement(settlement);
-          clearPendingPaymentAction(paymentAction.paymentIntentId);
           const confirmation = await settleWithBestEffortRecovery(
             settlement,
             settlePayment,
-            (persisted) => { recoveryPersisted = persisted; },
+            (persisted) => { recoveryPersisted = persisted || actionPersisted; },
           );
           const settled = confirmation.settlement;
           const classification = classifyCommercePaymentResult(settled);
           if (classification.kind === "retryable") throw new Error(classification.error);
           runBestEffortLocalEffects([
             () => finishLocalPayment(settlement, settlement.product?.name, recipientName),
-            () => grantLocalAccess(unlockKeys),
+            ...(shouldGrantLocalAccess(settled) ? [() => grantLocalAccess(unlockKeys)] : []),
           ]);
 
           setPhase("success");
           setPendingSettlement(null);
           clearPendingPayment(txHash);
+          clearPendingPaymentAction(paymentAction.paymentIntentId);
           return { txHash, receiptRef: settled.receiptRef, outcome: classification.kind === "settled" ? "settled" : classification.outcome };
         } catch (e) {
           setPhase("error");
+          const failureCode = e instanceof Error ? e.message : "unknown";
+          if (!transferSent && (failureCode === "intent_superseded" || failureCode === "intent_expired"
+            || failureCode === "operation_mismatch")) {
+            const safeUnsentAction = loadPendingPaymentAction(activeUser.walletAddress);
+            if (safeUnsentAction) clearPendingPaymentAction(safeUnsentAction.paymentIntentId);
+          }
           const code = transferSent && !recoveryPersisted
             ? "payment_recovery_unavailable"
-            : e instanceof Error ? e.message : "unknown";
+            : failureCode;
           setErrorCode(code);
           setError(paymentErrorMessage(code));
           return null;
@@ -245,6 +262,7 @@ export function usePaymentFlow() {
       if (classification.kind === "retryable") throw new Error(classification.error);
       setPendingSettlement(null);
       clearPendingPayment(attempt.txHash);
+      clearPendingPaymentAction(attempt.paymentIntentId);
       setPhase("success");
       return { txHash: attempt.txHash, receiptRef: settled.receiptRef, outcome: classification.kind === "settled" ? "settled" : classification.outcome };
     } catch (cause) {
@@ -266,6 +284,8 @@ function paymentErrorMessage(code: string): string {
   switch (code) {
     case "bad_amount":
       return "Enter a valid amount.";
+    case "payment_identity_unavailable":
+      return "This browser could not safely save the payment operation. No payment was sent. Free storage or use a normal browser window, then retry.";
     case "bad_payer":
       return "Your wallet address looks invalid. Reconnect and try again.";
     case "bad_recipient":
@@ -311,6 +331,8 @@ function paymentErrorMessage(code: string): string {
       return "This offer changed. Refresh and try again.";
     case "offer_changed_pending":
       return "This offer changed while a previous payment is still recoverable. Wait for confirmation before paying again.";
+    case "intent_superseded":
+      return "This unsent payment attempt was safely replaced. No payment was sent; retry to start a fresh checkout.";
     case "duplicate_payment_recovery_required":
       return "Payment received, but access was already active. Keep your receipt while support resolves the duplicate payment.";
     case "payment_recovery_required":

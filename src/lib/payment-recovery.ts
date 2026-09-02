@@ -6,7 +6,11 @@ export const PENDING_PAYMENT_STORAGE_KEY = "tvinbio-pending-payment-v1";
 export const PENDING_PAYMENT_ACTION_STORAGE_KEY = "tvinbio-pending-payment-action-v1";
 export const PENDING_TRANSFER_STORAGE_KEY = "tvinbio-pending-transfer-v1";
 
-export type PendingPaymentAction = Omit<SettlementRequestArgs, "txHash"> & { paymentIntentId: string };
+export type PendingPaymentAction = Omit<SettlementRequestArgs, "txHash"> & {
+  paymentIntentId: string;
+  /** Caller-generated identity for exactly one intentional payment operation. */
+  clientOperationId?: string;
+};
 
 export type PendingTransfer = {
   requestId: string;
@@ -63,6 +67,10 @@ export function parsePendingPayment(value: string | null, payer: string): Pendin
 
 export function serializePendingPaymentAction(pending: PendingPaymentAction): string {
   return JSON.stringify(pending);
+}
+
+export function createClientPaymentOperationId(): string {
+  return crypto.randomUUID();
 }
 
 export function savePendingPaymentAction(pending: PendingPaymentAction) {
@@ -221,4 +229,9 @@ export function classifyCommercePaymentResult(result: SettlementResponse): Comme
   if (result.ok) return { kind: "settled" };
   if (result.outcome) return { kind: "paid_terminal", outcome: result.outcome };
   return { kind: "retryable", error: result.error };
+}
+
+/** Paid-terminal outcomes have a receipt, but must never project access locally. */
+export function shouldGrantLocalAccess(result: SettlementResponse): boolean {
+  return classifyCommercePaymentResult(result).kind === "settled";
 }

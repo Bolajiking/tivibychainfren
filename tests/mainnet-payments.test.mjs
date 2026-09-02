@@ -332,7 +332,7 @@ test("Privy submit reserves one payer-scoped attempt before create and replays t
   const status = payments.indexOf('phase: "status"');
   const prepare = payments.indexOf('phase: "prepare"');
   assert.ok(status >= 0 && prepare > status, "client must recover the original action before preparing another");
-  assert.match(payments, /const requestId\s*=\s*args\.paymentIntentId\s*\?\?\s*args\.requestId/);
+  assert.match(payments, /const requestId\s*=\s*args\.clientOperationId\s*\?\?\s*args\.paymentIntentId\s*\?\?\s*args\.requestId/);
   assert.match(walletActions, /loadPendingTransfer/);
   assert.match(walletActions, /savePendingTransfer/);
   assert.match(walletActions, /requestId:\s*pending\.requestId/);

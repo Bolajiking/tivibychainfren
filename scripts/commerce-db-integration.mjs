@@ -392,6 +392,93 @@ BEGIN
     RAISE EXCEPTION 'subscription follower count incremented more than once';
   END IF;
 END $subscription_renewal_test$;
+DO $operation_identity_test$
+DECLARE first_buy jsonb; same_buy jsonb; repeat_buy jsonb; settled jsonb;
+  first_tip jsonb; same_tip jsonb; repeat_tip jsonb;
+BEGIN
+  insert into products (id, creator_id, name, price, product_type, inventory, allow_repeat_purchase)
+    values ('operation-repeat-product', '0x0000000000000000000000000000000000000002',
+      'Operation repeat', 4, 'digital', null, true);
+  first_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000020', 'operation-repeat-product',
+    '10000000-0000-4000-8000-000000000001');
+  settled := settle_commerce_intent((first_buy->>'payment_intent_id')::uuid, '0xoperation-buy-one', now());
+  same_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000020', 'operation-repeat-product',
+    '10000000-0000-4000-8000-000000000001');
+  repeat_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000020', 'operation-repeat-product',
+    '10000000-0000-4000-8000-000000000002');
+  IF settled->>'outcome' <> 'settled'
+    OR same_buy->>'payment_intent_id' <> first_buy->>'payment_intent_id'
+    OR repeat_buy->>'payment_intent_id' = first_buy->>'payment_intent_id' THEN
+    RAISE EXCEPTION 'operation-scoped repeat purchase failed: %, %, %', first_buy, same_buy, repeat_buy;
+  END IF;
+
+  first_tip := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000021', 'tip',
+    '0x0000000000000000000000000000000000000002', 1000000,
+    null, null, 'one', 'Fan', '20000000-0000-4000-8000-000000000001');
+  same_tip := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000021', 'tip',
+    '0x0000000000000000000000000000000000000002', 1000000,
+    null, null, 'one', 'Fan', '20000000-0000-4000-8000-000000000001');
+  repeat_tip := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000021', 'tip',
+    '0x0000000000000000000000000000000000000002', 1000000,
+    null, null, 'two', 'Fan', '20000000-0000-4000-8000-000000000002');
+  IF same_tip->>'payment_intent_id' <> first_tip->>'payment_intent_id'
+    OR repeat_tip->>'payment_intent_id' = first_tip->>'payment_intent_id'
+    OR NOT EXISTS (select 1 from payment_intents where id = (first_tip->>'payment_intent_id')::uuid
+      and superseded_at is not null) THEN
+    RAISE EXCEPTION 'operation-scoped repeat tip and unsent supersession failed: %, %, %', first_tip, same_tip, repeat_tip;
+  END IF;
+END $operation_identity_test$;
+DO $pending_transfer_blocks_supersession_test$
+DECLARE first_quote jsonb; blocked_quote jsonb; attempt jsonb;
+BEGIN
+  insert into products (id, creator_id, name, price, product_type, inventory, allow_repeat_purchase)
+    values ('pending-operation-product', '0x0000000000000000000000000000000000000002',
+      'Pending operation', 5, 'digital', null, true);
+  first_quote := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000022', 'pending-operation-product',
+    '30000000-0000-4000-8000-000000000001');
+  attempt := reserve_privy_transfer_attempt(
+    '0x0000000000000000000000000000000000000022',
+    '30000000-0000-4000-8000-000000000001',
+    '30000000-0000-4000-8000-000000000001',
+    (first_quote->>'payment_intent_id')::uuid,
+    '0x0000000000000000000000000000000000000002', 5000000, 'operation-wallet');
+  update products set price = 6 where id = 'pending-operation-product';
+  blocked_quote := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000022', 'pending-operation-product',
+    '30000000-0000-4000-8000-000000000002');
+  IF attempt->>'outcome' <> 'reserved' OR blocked_quote->>'outcome' <> 'offer_changed_pending'
+    OR EXISTS (select 1 from payment_intents where id = (first_quote->>'payment_intent_id')::uuid
+      and superseded_at is not null) THEN
+    RAISE EXCEPTION 'pending provider transfer did not block supersession: %, %', attempt, blocked_quote;
+  END IF;
+END $pending_transfer_blocks_supersession_test$;
+DO $commerce_recovery_case_test$
+DECLARE payment_quote jsonb; payment_result jsonb;
+BEGIN
+  insert into products (id, creator_id, name, price, product_type, inventory, allow_repeat_purchase)
+    values ('recovery-case-product', '0x0000000000000000000000000000000000000002',
+      'Recovery case', 5, 'digital', null, true);
+  payment_quote := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000023', 'recovery-case-product',
+    '40000000-0000-4000-8000-000000000001');
+  update products set price = 6 where id = 'recovery-case-product';
+  payment_result := settle_commerce_intent(
+    (payment_quote->>'payment_intent_id')::uuid, '0xcommerce-recovery-case', now());
+  IF payment_result->>'outcome' <> 'price_or_product_changed'
+    OR payment_result->>'recovery_status' <> 'pending_manual'
+    OR NOT EXISTS (select 1 from payment_recovery_cases
+      where payment_intent_id = (payment_quote->>'payment_intent_id')::uuid
+        and reason = 'price_or_product_changed' and status = 'pending_manual') THEN
+    RAISE EXCEPTION 'unfulfilled commerce payment recovery case failed: %', payment_result;
+  END IF;
+END $commerce_recovery_case_test$;
 ROLLBACK;
 `;
 

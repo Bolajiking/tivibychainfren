@@ -16,6 +16,8 @@ interface SendUsdcArgs {
   amountUsd: number;
   /** Server-issued intent binds checkout destination and price. */
   paymentIntentId?: string;
+  /** One intentional commerce operation; stable across quote/transfer retries. */
+  clientOperationId?: string;
   /** Stable caller-owned identity for a withdrawal retry. */
   requestId?: string;
 }
@@ -36,13 +38,14 @@ export async function sendUsdcPayment(args: SendUsdcArgs): Promise<string> {
   if (!token) throw new Error("unauthorized");
   if (!signer) throw new Error("wallet_authorization_failed");
 
-  const requestId = args.paymentIntentId ?? args.requestId ?? crypto.randomUUID();
+  const requestId = args.clientOperationId ?? args.paymentIntentId ?? args.requestId ?? crypto.randomUUID();
   const baseTransfer = {
     payerAddress,
     recipientAddress,
     amountUsd,
     requestId,
     ...(args.paymentIntentId ? { paymentIntentId: args.paymentIntentId } : {}),
+    ...(args.clientOperationId ? { clientOperationId: args.clientOperationId } : {}),
   };
   const recovered = await transferRequest(token, { ...baseTransfer, phase: "status" }, true);
   if (recovered.ok === true && typeof recovered.txHash === "string") return recovered.txHash;
@@ -107,6 +110,7 @@ export type CommerceQuoteResult =
   | { ok: false; error: string };
 
 export type PaymentQuoteArgs = {
+  clientOperationId: string;
   moment: Exclude<MoneyMoment, "fund">;
   walletAddress: string;
   amountUsd?: number;
@@ -131,6 +135,7 @@ export async function getPaymentQuote(args: PaymentQuoteArgs): Promise<CommerceQ
       },
       body: JSON.stringify({
         moment: args.moment,
+        clientOperationId: args.clientOperationId,
         ...(args.amountUsd !== undefined ? { amountUsd: args.amountUsd } : {}),
         ...(args.creatorId ? { creatorId: args.creatorId } : {}),
         ...(args.resource ? { resource: args.resource } : {}),
@@ -152,8 +157,8 @@ export async function getPaymentQuote(args: PaymentQuoteArgs): Promise<CommerceQ
 }
 
 /** Backward-compatible commerce wrapper used by checkout callers. */
-export function getCommerceQuote(productId: string, walletAddress: string, checkoutSessionId?: string) {
-  return getPaymentQuote({ moment: "buy", productId, walletAddress, checkoutSessionId });
+export function getCommerceQuote(productId: string, walletAddress: string, checkoutSessionId?: string, clientOperationId = crypto.randomUUID()) {
+  return getPaymentQuote({ moment: "buy", productId, walletAddress, checkoutSessionId, clientOperationId });
 }
 
 /**

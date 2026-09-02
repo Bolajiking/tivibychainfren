@@ -21,6 +21,8 @@ type IntentRow = {
   expires_at: string;
   settled_at: string | null;
   tx_hash: string | null;
+  client_operation_id: string | null;
+  superseded_at: string | null;
 };
 
 type TransferActionRow = {
@@ -67,6 +69,7 @@ export async function POST(req: Request) {
 
   const payer = normalizeAddress(owner.walletAddress);
   const paymentIntentId = optionalString(input.paymentIntentId);
+  const clientOperationId = safeRequestId(input.clientOperationId);
   const db = supabaseAdmin();
   if (!db) return bad("server_unconfigured", 503);
   let recipient: string;
@@ -76,15 +79,19 @@ export async function POST(req: Request) {
 
   if (paymentIntentId) {
     const result = await db.from("payment_intents")
-      .select("id,payer,recipient,amount_usdc_units,expires_at,settled_at,tx_hash")
+      .select("id,payer,recipient,amount_usdc_units,expires_at,settled_at,tx_hash,client_operation_id,superseded_at")
       .eq("id", paymentIntentId).maybeSingle();
     if (result.error || !result.data) return bad("intent_not_found", 404);
     const intent = result.data as IntentRow;
     if (normalizeAddress(intent.payer) !== payer) return bad("intent_not_owned", 403);
+    if (intent.superseded_at) return bad("intent_superseded", 409);
+    if (intent.client_operation_id && intent.client_operation_id !== clientOperationId) {
+      return bad("operation_mismatch", 409);
+    }
     if (intent.settled_at && phase !== "status") return bad("intent_already_settled", 409);
     recipient = normalizeAddress(intent.recipient);
     amountUnits = Number(intent.amount_usdc_units);
-    transferKey = paymentIntentId;
+    transferKey = intent.client_operation_id ?? paymentIntentId;
     intentExpiresAt = new Date(intent.expires_at).getTime();
   } else {
     // Wallet withdrawals use the same rail but have no commerce intent.
@@ -218,6 +225,7 @@ export async function POST(req: Request) {
     logTransferFailure(transferStage, error);
     const message = error instanceof Error ? error.message : "";
     if (message === "transfer_request_conflict") return bad("transfer_request_conflict", 409);
+    if (message === "intent_superseded") return bad("intent_superseded", 409);
     if (message === "transfer_recovery_unavailable") return bad("transfer_recovery_unavailable", 503);
     if (/insufficient/i.test(message)) return bad("insufficient_balance");
     if (/authorization|signature|jwt/i.test(message)) return bad("wallet_authorization_failed", 403);
@@ -275,6 +283,7 @@ async function reserveTransferAttempt(db: AdminDb, value: {
   });
   if (result.error || !result.data) throw new Error("transfer_recovery_unavailable");
   const attempt = result.data as TransferActionRow & { outcome?: string };
+  if (attempt.outcome === "intent_superseded") throw new Error("intent_superseded");
   if (attempt.outcome === "conflict") throw new Error("transfer_request_conflict");
   if (attempt.outcome !== "reserved") throw new Error("transfer_recovery_unavailable");
   return attempt;
