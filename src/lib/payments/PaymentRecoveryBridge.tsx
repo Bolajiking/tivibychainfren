@@ -4,7 +4,15 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { useSession } from "@/lib/store/session";
 import { settlePayment } from "@/lib/payments";
-import { classifyCommercePaymentResult, clearPendingPayment, loadPendingPayment, retryPendingSettlement } from "@/lib/payment-recovery";
+import {
+  classifyCommercePaymentResult,
+  clearPendingPayment,
+  clearPendingPaymentAction,
+  completeTerminalPaymentProjection,
+  hasProjectedTransaction,
+  loadPendingPayment,
+  retryPendingSettlement,
+} from "@/lib/payment-recovery";
 import { refreshBalance } from "@/lib/payments/refresh";
 
 /** Resumes post-transfer settlement after refresh without ever sending USDC again. */
@@ -30,7 +38,30 @@ export function PaymentRecoveryBridge() {
         );
         const classification = classifyCommercePaymentResult(result);
         if (classification.kind === "retryable" || cancelled) return;
-        clearPendingPayment(pending.txHash);
+        completeTerminalPaymentProjection({
+          settlement: pending,
+          result,
+          unlockKeys: pending.unlockKeys ?? [],
+          hasProjectedLedger: () => hasProjectedTransaction(
+            pending.txHash, useSession.getState().transactions,
+          ),
+          projectLedger: () => {
+            const session = useSession.getState();
+            session.spend(pending.amountUsd);
+            if (pending.moment !== "fund") {
+              session.addTransaction({
+                kind: pending.moment,
+                label: recoveryTransactionLabel(pending.moment, pending.product?.name, pending.recipientName),
+                sub: pending.recipientName ?? "TVinBio",
+                amountUsd: -pending.amountUsd,
+                txHash: pending.txHash,
+              });
+            }
+          },
+          grantAccess: (keys) => keys.forEach((key) => useSession.getState().markUnlocked(key)),
+          clearSettlement: clearPendingPayment,
+          clearAction: clearPendingPaymentAction,
+        });
         await refreshBalance();
         toast.success(classification.kind === "settled" ? "Payment confirmed" : "Payment received. Your receipt is saved.");
       } finally {
@@ -43,4 +74,14 @@ export function PaymentRecoveryBridge() {
   }, [payer]);
 
   return null;
+}
+
+function recoveryTransactionLabel(moment: "unlock" | "subscribe" | "tip" | "buy" | "fund", productName?: string, recipientName?: string) {
+  switch (moment) {
+    case "buy": return productName ?? "Purchase";
+    case "tip": return recipientName ? `Tip to ${recipientName}` : "Tip sent";
+    case "subscribe": return recipientName ? `Subscribed to ${recipientName}` : "Subscription";
+    case "unlock": return "Unlocked content";
+    default: return "Payment";
+  }
 }

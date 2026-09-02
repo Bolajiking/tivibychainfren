@@ -112,10 +112,12 @@ test("payment retries recover the original transfer action before creating anoth
   const quote = flow.indexOf("await getPaymentQuote({", load);
   const save = flow.indexOf("savePendingPaymentAction(paymentAction)", load);
   const send = flow.indexOf("sendUsdcPayment({", load);
-  const clear = flow.indexOf("clearPendingPaymentAction(paymentAction.paymentIntentId)", send);
-  assert.ok(load >= 0 && quote > load && save > load && send > save && clear > send);
+  const terminalProjection = flow.indexOf("projectTerminalPayment(settlement", send);
+  assert.ok(load >= 0 && quote > load && save > load && send > save && terminalProjection > send);
   assert.match(flow.slice(load, quote), /existingAction/);
   assert.match(flow, /paymentIntentId:\s*paymentAction\.paymentIntentId/);
+  const recovery = await readFile(new URL("../src/lib/payment-recovery.ts", import.meta.url), "utf8");
+  assert.match(recovery, /completeTerminalPaymentProjection[\s\S]*clearPendingPaymentAction/);
 });
 
 test("a changed server quote blocks the wallet send instead of silently charging a different amount", async () => {

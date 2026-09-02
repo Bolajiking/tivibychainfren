@@ -259,3 +259,36 @@ export function runTerminalPaymentProjection(args: {
     ...(shouldGrantLocalAccess(args.result) ? [() => args.grantAccess(args.unlockKeys)] : []),
   ]);
 }
+
+/**
+ * Completes one terminal client projection, including recovery-state cleanup.
+ * Callers provide their store actions so reload recovery and interactive flows
+ * share the same rules without coupling this module to React hooks.
+ */
+export function completeTerminalPaymentProjection(args: {
+  settlement: Pick<PendingSettlement, "txHash" | "paymentIntentId">;
+  result: SettlementResponse;
+  unlockKeys: string[];
+  hasProjectedLedger: () => boolean;
+  projectLedger: () => void;
+  grantAccess: (keys: string[]) => void;
+  clearSettlement?: (txHash: string) => void;
+  clearAction?: (paymentIntentId: string) => void;
+}) {
+  const paymentIntentId = args.settlement.paymentIntentId;
+  runTerminalPaymentProjection({
+    settlement: args.settlement,
+    result: args.result,
+    unlockKeys: args.unlockKeys,
+    projectLedger: () => {
+      if (!args.hasProjectedLedger()) args.projectLedger();
+    },
+    grantAccess: args.grantAccess,
+  });
+  runBestEffortLocalEffects([
+    () => (args.clearSettlement ?? clearPendingPayment)(args.settlement.txHash),
+    ...(paymentIntentId
+      ? [() => (args.clearAction ?? clearPendingPaymentAction)(paymentIntentId)]
+      : []),
+  ]);
+}

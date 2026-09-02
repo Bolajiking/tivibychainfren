@@ -8,13 +8,13 @@ import { useSession, type WalletTxKind } from "@/lib/store/session";
 import type { MoneyMoment, PaymentPhase } from "@/lib/types";
 import {
   classifyCommercePaymentResult,
+  completeTerminalPaymentProjection,
   createClientPaymentOperationId,
   clearPendingPayment,
   clearPendingPaymentAction,
   loadPendingPayment,
   loadPendingPaymentAction,
   hasProjectedTransaction,
-  runTerminalPaymentProjection,
   savePendingPaymentAction,
   samePendingSettlement,
   settleWithBestEffortRecovery,
@@ -92,18 +92,23 @@ export function usePaymentFlow() {
 
   const projectTerminalPayment = useCallback((
     settlement: PendingSettlement,
-    settled: Parameters<typeof runTerminalPaymentProjection>[0]["result"],
+    settled: Parameters<typeof completeTerminalPaymentProjection>[0]["result"],
     fallbackUnlockKeys: string[] = [],
     fallbackRecipientName?: string,
   ) => {
-    runTerminalPaymentProjection({
+    completeTerminalPaymentProjection({
       settlement,
       result: settled,
       unlockKeys: settlement.unlockKeys ?? fallbackUnlockKeys,
+      hasProjectedLedger: () => hasProjectedTransaction(
+        settlement.txHash, useSession.getState().transactions,
+      ),
       projectLedger: () => finishLocalPayment(
         settlement, settlement.product?.name, settlement.recipientName ?? fallbackRecipientName,
       ),
       grantAccess: grantLocalAccess,
+      clearSettlement: clearPendingPayment,
+      clearAction: clearPendingPaymentAction,
     });
   }, [finishLocalPayment, grantLocalAccess]);
 
@@ -134,8 +139,6 @@ export function usePaymentFlow() {
             const classification = classifyCommercePaymentResult(settled);
             if (classification.kind === "retryable") throw new Error(classification.error);
             projectTerminalPayment(existing, settled, unlockKeys, recipientName);
-            clearPendingPayment(existing.txHash);
-            clearPendingPaymentAction(existing.paymentIntentId);
             setPendingSettlement(null);
             setPhase("success");
             return {
@@ -241,8 +244,6 @@ export function usePaymentFlow() {
 
           setPhase("success");
           setPendingSettlement(null);
-          clearPendingPayment(txHash);
-          clearPendingPaymentAction(paymentAction.paymentIntentId);
           return { txHash, receiptRef: settled.receiptRef, outcome: classification.kind === "settled" ? "settled" : classification.outcome };
         } catch (e) {
           setPhase("error");
@@ -281,8 +282,6 @@ export function usePaymentFlow() {
       if (classification.kind === "retryable") throw new Error(classification.error);
       projectTerminalPayment(attempt, settled);
       setPendingSettlement(null);
-      clearPendingPayment(attempt.txHash);
-      clearPendingPaymentAction(attempt.paymentIntentId);
       setPhase("success");
       return { txHash: attempt.txHash, receiptRef: settled.receiptRef, outcome: classification.kind === "settled" ? "settled" : classification.outcome };
     } catch (cause) {

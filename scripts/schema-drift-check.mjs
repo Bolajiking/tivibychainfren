@@ -80,6 +80,22 @@ const EXPECTATIONS = [
   ["0028", "column", "payment_intents", "client_operation_id", "durable intentional payment identity"],
   ["0028", "column", "payment_intents", "superseded_at", "safe unsent quote supersession"],
   ["0029", "rpc", "payment_operation_subject_version", null, "exact operation-to-subject binding"],
+  ["0030", "rpc", "payment_reservation_integrity_version", null, "legacy payment reservation lockdown"],
+];
+
+const LEGACY_PAYMENT_RESERVATIONS = [
+  ["reserve_commerce_payment_intent(text,text)", "reserve_commerce_payment_intent", {
+    p_payer: "0x0000000000000000000000000000000000000000", p_product_id: "drift-check",
+  }],
+  ["reserve_commerce_payment_intent(text,text,text)", "reserve_commerce_payment_intent", {
+    p_payer: "0x0000000000000000000000000000000000000000", p_product_id: "drift-check",
+    p_client_operation_id: "drift-check",
+  }],
+  ["reserve_creator_payment_intent(text,text,text,bigint,text,text,text,text)", "reserve_creator_payment_intent", {
+    p_payer: "0x0000000000000000000000000000000000000000", p_moment: "tip",
+    p_recipient: "0x0000000000000000000000000000000000000000", p_amount_usdc_units: 1,
+    p_resource_kind: null, p_resource_id: null, p_message: null, p_sender: null,
+  }],
 ];
 
 async function loadEnv() {
@@ -136,6 +152,24 @@ async function main() {
     }
   }
 
+  for (const [signature, procedure, args] of LEGACY_PAYMENT_RESERVATIONS) {
+    let outcome;
+    try {
+      outcome = await callRpc(url, key, procedure, args);
+    } catch { /* reported as drift below */ }
+    if (outcome?.outcome === "operation_identity_required") {
+      console.log(`  ok       0030  rpc    ${signature}`);
+    } else {
+      console.log(`  MISSING  0030  rpc    ${signature}   <- operation_identity_required`);
+      missing.push({ migration: "0030", label: signature, why: "legacy reservation is not fail-closed" });
+    }
+  }
+  let reservationVersion;
+  try { reservationVersion = await callRpc(url, key, "payment_reservation_integrity_version", {}); } catch { /* drift */ }
+  if (reservationVersion !== 30) {
+    missing.push({ migration: "0030", label: "payment_reservation_integrity_version", why: "version marker is not 30" });
+  }
+
   if (missing.length === 0) {
     console.log(`\nNo drift. The live schema has everything the app writes.\n`);
     process.exit(0);
@@ -147,6 +181,16 @@ async function main() {
   for (const m of migrations) console.log(`  supabase/migrations/${m}_*.sql`);
   console.log("");
   process.exit(1);
+}
+
+async function callRpc(url, key, procedure, args) {
+  const response = await fetch(`${url}/rest/v1/rpc/${procedure}`, {
+    method: "POST",
+    headers: { apikey: key, authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: JSON.stringify(args),
+  });
+  if (!response.ok) throw new Error(`${procedure} failed (${response.status})`);
+  return response.json();
 }
 
 main().catch((error) => {

@@ -156,3 +156,11 @@ test("payment safety harness covers replay time, unlock mode, and duplicate subs
     "subscription quote single intent",
   ]) assert.match(harness, new RegExp(scenario, "i"));
 });
+
+test("database harness calls all legacy reservation overloads and expects fail-closed outcomes", async () => {
+  const harness = await readFile(new URL("../scripts/commerce-db-integration.mjs", import.meta.url), "utf8");
+  assert.match(harness, /payment_reservation_integrity_version\(\)\s*<>\s*30/i);
+  assert.ok((harness.match(/operation_identity_required/g) ?? []).length >= 3);
+  assert.match(harness, /reserve_commerce_payment_intent\([\s\S]{0,120}'legacy-product'\s*\)/i);
+  assert.match(harness, /reserve_creator_payment_intent\([\s\S]{0,260}'Legacy Fan'\s*\)/i);
+});

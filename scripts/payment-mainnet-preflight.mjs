@@ -55,6 +55,7 @@ for (const procedure of [
   "reserve_nonrepeatable_commerce_intent", "reserve_subscription_intent",
   "reserve_creator_payment_intent", "reserve_commerce_payment_intent", "finalize_payment_recovery",
   "payment_operation_subject_version",
+  "payment_reservation_integrity_version",
 ]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
@@ -70,6 +71,30 @@ if (!commerceReservationRpc.includes("p_offer_revision") || !commerceReservation
   fail("production payment operation subject binding from migration 0029 is missing");
 }
 ok("exact payment operation subjects through migration 0029");
+const legacyReservationSignatures = [
+  "reserve_commerce_payment_intent(text,text)",
+  "reserve_commerce_payment_intent(text,text,text)",
+  "reserve_creator_payment_intent(text,text,text,bigint,text,text,text,text)",
+];
+const legacyReservationCalls = [
+  ["reserve_commerce_payment_intent", { p_payer: "0x0000000000000000000000000000000000000000", p_product_id: "preflight" }],
+  ["reserve_commerce_payment_intent", { p_payer: "0x0000000000000000000000000000000000000000", p_product_id: "preflight", p_client_operation_id: "preflight" }],
+  ["reserve_creator_payment_intent", {
+    p_payer: "0x0000000000000000000000000000000000000000", p_moment: "tip",
+    p_recipient: "0x0000000000000000000000000000000000000000", p_amount_usdc_units: 1,
+    p_resource_kind: null, p_resource_id: null, p_message: null, p_sender: null,
+  }],
+];
+for (let index = 0; index < legacyReservationCalls.length; index += 1) {
+  const [procedure, args] = legacyReservationCalls[index];
+  const outcome = await supabaseRpc(procedure, args);
+  if (outcome?.outcome !== "operation_identity_required") {
+    fail(`legacy RPC ${legacyReservationSignatures[index]} is not fail-closed through migration 0030`);
+  }
+}
+const reservationVersion = await supabaseRpc("payment_reservation_integrity_version", {});
+if (reservationVersion !== 30) fail("payment reservation integrity marker is not migration 0030");
+ok("legacy payment reservation overloads are fail-closed through migration 0030");
 
 const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
@@ -123,6 +148,20 @@ async function rpc(method, params) {
   const json = await response.json();
   if (json.error) fail(`RPC ${method} failed: ${json.error.message}`);
   return json.result;
+}
+
+async function supabaseRpc(procedure, args) {
+  const response = await fetch(`${supabaseUrl}/rest/v1/rpc/${procedure}`, {
+    method: "POST",
+    headers: {
+      apikey: serviceKey,
+      authorization: `Bearer ${serviceKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(args),
+  });
+  if (!response.ok) fail(`Supabase RPC ${procedure} failed (${response.status})`);
+  return response.json();
 }
 
 async function loadLocalEnv() {

@@ -42,6 +42,28 @@ DO $publication$ BEGIN
   END IF;
 END $publication$;
 ${migrations.join("\n")}
+DO $legacy_rpc_lockdown_test$
+DECLARE legacy_buy jsonb; legacy_operation_buy jsonb; legacy_creator jsonb;
+BEGIN
+  IF payment_reservation_integrity_version() <> 30 THEN
+    RAISE EXCEPTION 'payment reservation integrity migration missing';
+  END IF;
+  legacy_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000030', 'legacy-product');
+  legacy_operation_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000030', 'legacy-product',
+    '30000000-0000-4000-8000-000000000030');
+  legacy_creator := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000030', 'tip',
+    '0x0000000000000000000000000000000000000002', 1000000,
+    null, null, 'legacy', 'Legacy Fan');
+  IF legacy_buy->>'outcome' <> 'operation_identity_required'
+    OR legacy_operation_buy->>'outcome' <> 'operation_identity_required'
+    OR legacy_creator->>'outcome' <> 'operation_identity_required' THEN
+    RAISE EXCEPTION 'legacy reservation RPCs are not fail closed: %, %, %',
+      legacy_buy, legacy_operation_buy, legacy_creator;
+  END IF;
+END $legacy_rpc_lockdown_test$;
 DO $commerce_test$
 DECLARE first_result jsonb; replay_result jsonb;
 BEGIN
@@ -226,15 +248,20 @@ BEGIN
   first_resource := reserve_creator_payment_intent(
     '0x0000000000000000000000000000000000000015', 'unlock',
     '0x0000000000000000000000000000000000000002', 7000000,
-    'video', 'reowned-video-test', null, null);
+    'video', 'reowned-video-test', null, null,
+    '51000000-0000-4000-8000-000000000001');
   update videos set creator_id = '0x0000000000000000000000000000000000000014'
     where playback_id = 'reowned-video-test';
   changed_resource := reserve_creator_payment_intent(
     '0x0000000000000000000000000000000000000015', 'unlock',
     '0x0000000000000000000000000000000000000014', 7000000,
-    'video', 'reowned-video-test', null, null);
+    'video', 'reowned-video-test', null, null,
+    '51000000-0000-4000-8000-000000000002');
   IF first_resource->>'payment_intent_id' IS NULL
-    OR changed_resource->>'outcome' <> 'offer_changed_pending' THEN
+    OR changed_resource->>'outcome' <> 'reserved'
+    OR changed_resource->>'payment_intent_id' = first_resource->>'payment_intent_id'
+    OR NOT EXISTS (select 1 from payment_intents where id = (first_resource->>'payment_intent_id')::uuid
+      and superseded_at is not null) THEN
     RAISE EXCEPTION 'reowned resource stale quote was reused or duplicated: %, %', first_resource, changed_resource;
   END IF;
 
@@ -242,12 +269,19 @@ BEGIN
     values ('changed-offer-product', '0x0000000000000000000000000000000000000002',
       'Changed offer', 5, 'digital', null, true);
   first_product := reserve_commerce_payment_intent(
-    '0x0000000000000000000000000000000000000016', 'changed-offer-product');
+    '0x0000000000000000000000000000000000000016', 'changed-offer-product',
+    '52000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 5000000, 1);
   update products set price = 6 where id = 'changed-offer-product';
   changed_product := reserve_commerce_payment_intent(
-    '0x0000000000000000000000000000000000000016', 'changed-offer-product');
+    '0x0000000000000000000000000000000000000016', 'changed-offer-product',
+    '52000000-0000-4000-8000-000000000002',
+    '0x0000000000000000000000000000000000000002', 6000000, 2);
   IF first_product->>'payment_intent_id' IS NULL
-    OR changed_product->>'outcome' <> 'offer_changed_pending' THEN
+    OR changed_product->>'outcome' <> 'reserved'
+    OR changed_product->>'payment_intent_id' = first_product->>'payment_intent_id'
+    OR NOT EXISTS (select 1 from payment_intents where id = (first_product->>'payment_intent_id')::uuid
+      and superseded_at is not null) THEN
     RAISE EXCEPTION 'changed product stale quote was reused or duplicated: %, %', first_product, changed_product;
   END IF;
 END $stale_offer_quote_test$;
@@ -258,13 +292,15 @@ BEGIN
   first_tip := reserve_creator_payment_intent(
     '0x0000000000000000000000000000000000000017', 'tip',
     '0x0000000000000000000000000000000000000002', 2000000,
-    null, null, 'great stream', 'Recovery Fan');
+    null, null, 'great stream', 'Recovery Fan',
+    '53000000-0000-4000-8000-000000000001');
   tip_settlement := settle_creator_payment(
     (first_tip->>'payment_intent_id')::uuid, '0xsettled-tip-recovery', now());
   recovered_tip := reserve_creator_payment_intent(
     '0x0000000000000000000000000000000000000017', 'tip',
     '0x0000000000000000000000000000000000000002', 2000000,
-    null, null, 'great stream', 'Recovery Fan');
+    null, null, 'great stream', 'Recovery Fan',
+    '53000000-0000-4000-8000-000000000001');
   IF tip_settlement->>'outcome' <> 'settled'
     OR recovered_tip->>'payment_intent_id' <> first_tip->>'payment_intent_id' THEN
     RAISE EXCEPTION 'settled tip quote was not recovered: %, %, %', first_tip, tip_settlement, recovered_tip;
@@ -274,11 +310,15 @@ BEGIN
     values ('repeat-recovery-product', '0x0000000000000000000000000000000000000002',
       'Repeat recovery', 4, 'digital', null, true);
   first_buy := reserve_commerce_payment_intent(
-    '0x0000000000000000000000000000000000000018', 'repeat-recovery-product');
+    '0x0000000000000000000000000000000000000018', 'repeat-recovery-product',
+    '54000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 4000000, 1);
   buy_settlement := settle_commerce_intent(
     (first_buy->>'payment_intent_id')::uuid, '0xsettled-buy-recovery', now());
   recovered_buy := reserve_commerce_payment_intent(
-    '0x0000000000000000000000000000000000000018', 'repeat-recovery-product');
+    '0x0000000000000000000000000000000000000018', 'repeat-recovery-product',
+    '54000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 4000000, 1);
   IF buy_settlement->>'outcome' <> 'settled'
     OR recovered_buy->>'payment_intent_id' <> first_buy->>'payment_intent_id' THEN
     RAISE EXCEPTION 'settled repeat purchase quote was not recovered: %, %, %', first_buy, buy_settlement, recovered_buy;
@@ -401,14 +441,17 @@ BEGIN
       'Operation repeat', 4, 'digital', null, true);
   first_buy := reserve_commerce_payment_intent(
     '0x0000000000000000000000000000000000000020', 'operation-repeat-product',
-    '10000000-0000-4000-8000-000000000001');
+    '10000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 4000000, 1);
   settled := settle_commerce_intent((first_buy->>'payment_intent_id')::uuid, '0xoperation-buy-one', now());
   same_buy := reserve_commerce_payment_intent(
     '0x0000000000000000000000000000000000000020', 'operation-repeat-product',
-    '10000000-0000-4000-8000-000000000001');
+    '10000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 4000000, 1);
   repeat_buy := reserve_commerce_payment_intent(
     '0x0000000000000000000000000000000000000020', 'operation-repeat-product',
-    '10000000-0000-4000-8000-000000000002');
+    '10000000-0000-4000-8000-000000000002',
+    '0x0000000000000000000000000000000000000002', 4000000, 1);
   IF settled->>'outcome' <> 'settled'
     OR same_buy->>'payment_intent_id' <> first_buy->>'payment_intent_id'
     OR repeat_buy->>'payment_intent_id' = first_buy->>'payment_intent_id' THEN
@@ -442,7 +485,8 @@ BEGIN
       'Pending operation', 5, 'digital', null, true);
   first_quote := reserve_commerce_payment_intent(
     '0x0000000000000000000000000000000000000022', 'pending-operation-product',
-    '30000000-0000-4000-8000-000000000001');
+    '30000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 5000000, 1);
   attempt := reserve_privy_transfer_attempt(
     '0x0000000000000000000000000000000000000022',
     '30000000-0000-4000-8000-000000000001',
@@ -452,7 +496,8 @@ BEGIN
   update products set price = 6 where id = 'pending-operation-product';
   blocked_quote := reserve_commerce_payment_intent(
     '0x0000000000000000000000000000000000000022', 'pending-operation-product',
-    '30000000-0000-4000-8000-000000000002');
+    '30000000-0000-4000-8000-000000000002',
+    '0x0000000000000000000000000000000000000002', 6000000, 2);
   IF attempt->>'outcome' <> 'reserved' OR blocked_quote->>'outcome' <> 'offer_changed_pending'
     OR EXISTS (select 1 from payment_intents where id = (first_quote->>'payment_intent_id')::uuid
       and superseded_at is not null) THEN
@@ -467,7 +512,8 @@ BEGIN
       'Recovery case', 5, 'digital', null, true);
   payment_quote := reserve_commerce_payment_intent(
     '0x0000000000000000000000000000000000000023', 'recovery-case-product',
-    '40000000-0000-4000-8000-000000000001');
+    '40000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 5000000, 1);
   update products set price = 6 where id = 'recovery-case-product';
   payment_result := settle_commerce_intent(
     (payment_quote->>'payment_intent_id')::uuid, '0xcommerce-recovery-case', now());

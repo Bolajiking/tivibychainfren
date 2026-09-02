@@ -52,6 +52,51 @@ test("all terminal settlement branches share an idempotent settled-only local pr
     "explicit settlement retry must recover the original local access scope");
 });
 
+test("automatic reload recovery applies the shared terminal projection and clears only matching recovery state", async () => {
+  assert.equal(typeof recovery.completeTerminalPaymentProjection, "function");
+  const txHash = `0x${"ce".repeat(32)}`;
+  const settlement = {
+    moment: "unlock", paymentIntentId: "intent-reload", txHash, payer, recipient,
+    amountUsd: 2, unlockKeys: ["stream_access_reload"],
+  };
+  const effects = [];
+  recovery.completeTerminalPaymentProjection({
+    settlement,
+    result: { ok: true, outcome: "settled" },
+    unlockKeys: settlement.unlockKeys,
+    hasProjectedLedger: () => false,
+    projectLedger: () => effects.push("ledger"),
+    grantAccess: (keys) => effects.push(`access:${keys.join(",")}`),
+    clearSettlement: (hash) => effects.push(`clear-settlement:${hash}`),
+    clearAction: (intent) => effects.push(`clear-action:${intent}`),
+  });
+  assert.deepEqual(effects, [
+    "ledger", "access:stream_access_reload", `clear-settlement:${txHash}`, "clear-action:intent-reload",
+  ]);
+
+  effects.length = 0;
+  recovery.completeTerminalPaymentProjection({
+    settlement,
+    result: { ok: false, error: "payment_recovery_required", outcome: "payment_recovery_required" },
+    unlockKeys: settlement.unlockKeys,
+    hasProjectedLedger: () => true,
+    projectLedger: () => effects.push("duplicate-ledger"),
+    grantAccess: () => effects.push("access"),
+    clearSettlement: () => effects.push("clear-settlement"),
+    clearAction: () => effects.push("clear-action"),
+  });
+  assert.deepEqual(effects, ["clear-settlement", "clear-action"],
+    "manual recovery must not grant access or duplicate a transaction, but must retire terminal recovery state");
+
+  const bridge = await readFile(new URL("../src/lib/payments/PaymentRecoveryBridge.tsx", import.meta.url), "utf8");
+  assert.match(bridge, /completeTerminalPaymentProjection/);
+  assert.match(bridge, /pending\.unlockKeys\s*\?\?\s*\[\]/);
+  assert.match(bridge, /hasProjectedTransaction/);
+  assert.match(bridge, /clearPendingPaymentAction/);
+  assert.doesNotMatch(bridge, /clearPendingPayment\([^)]*\)[\s\S]{0,120}refreshBalance/,
+    "the bridge must not bypass the shared terminal projection with cleanup-only recovery");
+});
+
 test("a fresh durable client operation identity scopes every intentional payment", async () => {
   assert.equal(typeof recovery.createClientPaymentOperationId, "function");
   const first = recovery.createClientPaymentOperationId();
@@ -181,4 +226,30 @@ test("mainnet checks require the operation-integrity schema through 0028", async
   assert.match(preflight, /payment_operation_subject_version/);
   assert.match(drift, /0029/);
   assert.match(drift, /payment_operation_subject_version/);
+});
+
+test("migration 0030 disables every legacy payment reservation overload", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/0030_payment_legacy_rpc_lockdown.sql", import.meta.url), "utf8").catch(() => "");
+  const normalizedSignatures = sql.replace(/\bp_[a-z_]+\s+(text|bigint)\b/gi, "$1");
+  for (const signature of [
+    String.raw`reserve_commerce_payment_intent\(\s*text,\s*text\s*\)`,
+    String.raw`reserve_commerce_payment_intent\(\s*text,\s*text,\s*text\s*\)`,
+    String.raw`reserve_creator_payment_intent\(\s*text,\s*text,\s*text,\s*bigint,\s*text,\s*text,\s*text,\s*text\s*\)`,
+  ]) {
+    assert.match(normalizedSignatures, new RegExp(`create or replace function\\s+${signature}`, "i"));
+    assert.match(sql, new RegExp(`revoke all on function\\s+${signature}\\s+from public, anon, authenticated`, "i"));
+  }
+  assert.ok((sql.match(/operation_identity_required/gi) ?? []).length >= 3);
+  assert.match(sql, /payment_reservation_integrity_version[\s\S]*select\s+30/i);
+
+  const preflight = await readFile(new URL("../scripts/payment-mainnet-preflight.mjs", import.meta.url), "utf8");
+  const drift = await readFile(new URL("../scripts/schema-drift-check.mjs", import.meta.url), "utf8");
+  for (const source of [preflight, drift]) {
+    assert.match(source, /0030/);
+    assert.match(source, /payment_reservation_integrity_version/);
+    assert.match(source, /operation_identity_required/);
+    assert.match(source, /reserve_commerce_payment_intent\(text,text\)/);
+    assert.match(source, /reserve_commerce_payment_intent\(text,text,text\)/);
+    assert.match(source, /reserve_creator_payment_intent\(text,text,text,bigint,text,text,text,text\)/);
+  }
 });
