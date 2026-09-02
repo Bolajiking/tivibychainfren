@@ -131,7 +131,8 @@ test("mock one-time unlocks use one intent, one transfer identity, and durable s
   const otherBuyer = "0x3333333333333333333333333333333333333333";
   const request = {
     moment: "unlock", payer: buyer, creatorId: "0x2222222222222222222222222222222222222222",
-    amountUsd: 2, resource: { kind: "video", playbackId: "video-one" },
+    amountUsd: 2, clientOperationId: "11111111-1111-4111-8111-111111111111",
+    resource: { kind: "video", playbackId: "video-one" },
   };
   const first = commerceMock.reserveMockCreatorPaymentIntent(request);
   const concurrent = commerceMock.reserveMockCreatorPaymentIntent(request);
@@ -155,7 +156,9 @@ test("mock one-time unlocks use one intent, one transfer identity, and durable s
   assert.equal(commerceMock.settleMockCreatorPayment({
     paymentIntentId: first.paymentIntentId, moment: "unlock", txHash: duplicateHash, payer: buyer,
   }).outcome, "duplicate_payment_recovery_required");
-  assert.equal(commerceMock.reserveMockCreatorPaymentIntent(request).outcome, "duplicate_purchase",
+  assert.equal(commerceMock.reserveMockCreatorPaymentIntent({
+    ...request, clientOperationId: "22222222-2222-4222-8222-222222222222",
+  }).outcome, "duplicate_purchase",
     "paid access must prevent another one-time quote");
 });
 
