@@ -166,6 +166,60 @@ export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: string };
 
+// ── Scoped channel/content access contracts ───────────────────────
+
+export type ChannelPlanBillingKind = "one_time" | "recurring";
+export type ChannelPlanDurationKind = "permanent" | "fixed";
+export type ChannelPlanInterval = "monthly" | "annual";
+export type ChannelGrantKind = "permanent" | "fixed_term" | "recurring_term";
+export type ContentAccessPolicy =
+  | "public"
+  | "members_only"
+  | "one_time_only"
+  | "members_or_one_time";
+export type ResourceKind = "livestream" | "vod";
+export type NormalizedWalletAddress = `0x${string}`;
+
+export interface PlanRevision {
+  planId: string;
+  revision: number;
+  creatorId: NormalizedWalletAddress;
+  payoutRecipient: NormalizedWalletAddress;
+  name: string;
+  description?: string;
+  status: "draft" | "active" | "archived";
+  billingKind: ChannelPlanBillingKind;
+  durationKind: ChannelPlanDurationKind | null;
+  durationDays: number | null;
+  interval: ChannelPlanInterval | null;
+  amountUsdcUnits: bigint;
+}
+
+export interface ChannelAccessGrant {
+  id: string;
+  creatorId: NormalizedWalletAddress;
+  memberWallet: NormalizedWalletAddress;
+  sourcePlanId: string;
+  sourcePlanRevision: number;
+  sourcePaymentId: string;
+  grantKind: ChannelGrantKind;
+  startsAt: string;
+  expiresAt: string | null;
+}
+
+export interface ContentEntitlement {
+  id: string;
+  buyerWallet: NormalizedWalletAddress;
+  creatorId: NormalizedWalletAddress;
+  resourceKind: ResourceKind;
+  resourceId: string;
+  sourceOfferRevision: number;
+  sourcePaymentId: string;
+  settledAt: string;
+  /** Present only for livestream tickets whose replay promise follows the event. */
+  livestreamEventId?: string;
+}
+
 // ── Commerce contract ──────────────────────────────────────────────
 
 export type FulfilmentKind = "physical" | "digital" | "membership" | "live";
