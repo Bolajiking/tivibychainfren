@@ -28,6 +28,7 @@ const checkoutSessions = new Map<string, { productId: string; buyerAddress: stri
 const orders = new Map<string, MockOrder>();
 const creatorIntents = new Map<string, MockCreatorIntent>();
 const creatorIntentsByOperation = new Map<string, string>();
+const commerceIntentsByOperation = new Map<string, MockCommerceIntent>();
 const activeUnlockIntents = new Map<string, string>();
 const grantedUnlocks = new Set<string>();
 const creatorSettlementsByIntent = new Map<string, { txHash: string; result: MockCreatorSettlementResult }>();
@@ -42,7 +43,20 @@ type MockOrder = {
 type MockCreatorIntent = {
   payer: string;
   moment: "unlock" | "subscribe" | "tip";
+  recipient: string;
+  amountUsd: number;
+  resourceKind?: "stream" | "video";
+  resourceId?: string;
   accessKey?: string;
+};
+
+type MockCommerceIntent = {
+  paymentIntentId: string;
+  productId: string;
+  recipient: string;
+  amountUsd: number;
+  offerRevision: number;
+  checkoutSessionId?: string;
 };
 
 type MockCreatorIntentInput = {
@@ -69,7 +83,16 @@ export function reserveMockCreatorPaymentIntent(input: MockCreatorIntentInput) {
   const payer = input.payer.toLowerCase();
   const operationKey = `${payer}:${input.clientOperationId.toLowerCase()}`;
   const priorOperation = creatorIntentsByOperation.get(operationKey);
-  if (priorOperation) return { outcome: "reserved" as const, paymentIntentId: priorOperation };
+  if (priorOperation) {
+    const prior = creatorIntents.get(priorOperation);
+    const conflict = !prior || prior.moment !== input.moment
+      || prior.recipient !== input.creatorId.toLowerCase() || prior.amountUsd !== input.amountUsd
+      || (prior.resourceKind ?? null) !== (input.resource?.kind ?? null)
+      || (prior.resourceId ?? null) !== (input.resource?.playbackId ?? null);
+    return conflict
+      ? { outcome: "operation_conflict" as const }
+      : { outcome: "reserved" as const, paymentIntentId: priorOperation };
+  }
   const accessKey = input.moment === "unlock" && input.resource
     ? `${payer}:${input.resource.kind}:${input.resource.playbackId}`
     : undefined;
@@ -79,9 +102,43 @@ export function reserveMockCreatorPaymentIntent(input: MockCreatorIntentInput) {
     ? `${input.resource.kind}:${input.resource.playbackId}`
     : input.creatorId;
   const paymentIntentId = mockPaymentIntentId(input.moment, payer, subject, undefined, input.clientOperationId);
-  creatorIntents.set(paymentIntentId, { payer, moment: input.moment, ...(accessKey ? { accessKey } : {}) });
+  creatorIntents.set(paymentIntentId, {
+    payer, moment: input.moment, recipient: input.creatorId.toLowerCase(), amountUsd: input.amountUsd,
+    ...(input.resource ? { resourceKind: input.resource.kind, resourceId: input.resource.playbackId } : {}),
+    ...(accessKey ? { accessKey } : {}),
+  });
   creatorIntentsByOperation.set(operationKey, paymentIntentId);
   if (accessKey) activeUnlockIntents.set(accessKey, paymentIntentId);
+  return { outcome: "reserved" as const, paymentIntentId };
+}
+
+export function reserveMockCommercePaymentIntent(input: {
+  payer: string;
+  productId: string;
+  clientOperationId: string;
+  recipient: string;
+  amountUsd: number;
+  offerRevision: number;
+  checkoutSessionId?: string;
+}) {
+  const operationKey = `${input.payer.toLowerCase()}:${input.clientOperationId.toLowerCase()}`;
+  const prior = commerceIntentsByOperation.get(operationKey);
+  if (prior) {
+    const conflict = prior.productId !== input.productId || prior.recipient !== input.recipient.toLowerCase()
+      || prior.amountUsd !== input.amountUsd || prior.offerRevision !== input.offerRevision
+      || (prior.checkoutSessionId ?? null) !== (input.checkoutSessionId ?? null);
+    return conflict
+      ? { outcome: "operation_conflict" as const }
+      : { outcome: "reserved" as const, paymentIntentId: prior.paymentIntentId };
+  }
+  const paymentIntentId = mockPaymentIntentId(
+    "buy", input.payer, input.productId, input.checkoutSessionId, input.clientOperationId,
+  );
+  commerceIntentsByOperation.set(operationKey, {
+    paymentIntentId, productId: input.productId, recipient: input.recipient.toLowerCase(),
+    amountUsd: input.amountUsd, offerRevision: input.offerRevision,
+    ...(input.checkoutSessionId ? { checkoutSessionId: input.checkoutSessionId } : {}),
+  });
   return { outcome: "reserved" as const, paymentIntentId };
 }
 
@@ -193,6 +250,7 @@ export function resetMockCommerceForTests() {
   orders.clear();
   creatorIntents.clear();
   creatorIntentsByOperation.clear();
+  commerceIntentsByOperation.clear();
   activeUnlockIntents.clear();
   grantedUnlocks.clear();
   creatorSettlementsByIntent.clear();

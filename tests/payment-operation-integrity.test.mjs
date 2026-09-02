@@ -15,12 +15,41 @@ test("only a settled outcome can grant local content access", async () => {
     assert.equal(recovery.shouldGrantLocalAccess({ ok: false, error: outcome, outcome }), false);
   }
 
-  const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
-  assert.match(flow, /shouldGrantLocalAccess\(settled\)[\s\S]{0,100}grantLocalAccess/);
+  const projection = await readFile(new URL("../src/lib/payment-recovery.ts", import.meta.url), "utf8");
+  assert.match(projection, /shouldGrantLocalAccess\(args\.result\)[\s\S]{0,100}grantAccess/);
   const gate = await readFile(new URL("../src/components/money/UnlockGate.tsx", import.meta.url), "utf8");
   assert.match(gate, /tx\?\.outcome === "settled"[\s\S]{0,80}onUnlocked/);
   assert.match(gate, /payment_recovery_required|recovery/i,
     "paid terminal outcomes need a receipt/recovery state rather than an unlocked success");
+});
+
+test("all terminal settlement branches share an idempotent settled-only local projection", async () => {
+  assert.equal(typeof recovery.runTerminalPaymentProjection, "function");
+  assert.equal(typeof recovery.hasProjectedTransaction, "function");
+  const txHash = `0x${"ac".repeat(32)}`;
+  assert.equal(recovery.hasProjectedTransaction(txHash, [{ txHash: txHash.toUpperCase() }]), true);
+  assert.equal(recovery.hasProjectedTransaction(txHash, [{ txHash: `0x${"bd".repeat(32)}` }]), false);
+
+  const effects = [];
+  recovery.runTerminalPaymentProjection({
+    settlement: { txHash }, result: { ok: false, error: "payment_recovery_required", outcome: "payment_recovery_required" },
+    unlockKeys: ["stream_access_one"], projectLedger: () => effects.push("ledger"),
+    grantAccess: () => effects.push("access"),
+  });
+  assert.deepEqual(effects, ["ledger"], "manual recovery is paid terminal but never an access grant");
+  recovery.runTerminalPaymentProjection({
+    settlement: { txHash }, result: { ok: true, outcome: "settled" }, unlockKeys: ["stream_access_one"],
+    projectLedger: () => effects.push("ledger-2"), grantAccess: (keys) => effects.push(`access:${keys.join(",")}`),
+  });
+  assert.deepEqual(effects, ["ledger", "ledger-2", "access:stream_access_one"]);
+
+  const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
+  assert.ok((flow.match(/projectTerminalPayment\(/g) ?? []).length >= 3,
+    "normal, existing-pending, and explicit retry branches must share one terminal projection");
+  assert.match(flow, /hasProjectedTransaction\([\s\S]*transactions/,
+    "ledger and optimistic balance projection must be idempotent by transaction hash");
+  assert.match(flow, /unlockKeys:\s*settlement\.unlockKeys[\s\S]*projectTerminalPayment\(attempt, settled\)/,
+    "explicit settlement retry must recover the original local access scope");
 });
 
 test("a fresh durable client operation identity scopes every intentional payment", async () => {
@@ -65,6 +94,56 @@ test("mock creator payments preserve same-operation recovery and intentional rep
   assert.notEqual(repeat.paymentIntentId, first.paymentIntentId);
 });
 
+test("one operation id cannot cross creator resources, tip recipients, amounts, or products", () => {
+  commerceMock.resetMockCommerceForTests();
+  const operation = "60000000-0000-4000-8000-000000000001";
+  const firstUnlock = commerceMock.reserveMockCreatorPaymentIntent({
+    payer, moment: "unlock", creatorId: recipient, amountUsd: 2, clientOperationId: operation,
+    resource: { kind: "video", playbackId: "vod-one" },
+  });
+  assert.equal(firstUnlock.outcome, "reserved");
+  assert.equal(commerceMock.reserveMockCreatorPaymentIntent({
+    payer, moment: "unlock", creatorId: recipient, amountUsd: 2, clientOperationId: operation,
+    resource: { kind: "video", playbackId: "vod-two" },
+  }).outcome, "operation_conflict");
+
+  commerceMock.resetMockCommerceForTests();
+  assert.equal(commerceMock.reserveMockCreatorPaymentIntent({
+    payer, moment: "tip", creatorId: recipient, amountUsd: 1, clientOperationId: operation,
+  }).outcome, "reserved");
+  assert.equal(commerceMock.reserveMockCreatorPaymentIntent({
+    payer, moment: "tip", creatorId: "0x3333333333333333333333333333333333333333", amountUsd: 1,
+    clientOperationId: operation,
+  }).outcome, "operation_conflict");
+  assert.equal(commerceMock.reserveMockCreatorPaymentIntent({
+    payer, moment: "tip", creatorId: recipient, amountUsd: 2, clientOperationId: operation,
+  }).outcome, "operation_conflict");
+
+  commerceMock.resetMockCommerceForTests();
+  assert.equal(commerceMock.reserveMockCommercePaymentIntent({
+    payer, productId: "product-one", clientOperationId: operation, recipient, amountUsd: 5, offerRevision: 1,
+  }).outcome, "reserved");
+  assert.equal(commerceMock.reserveMockCommercePaymentIntent({
+    payer, productId: "product-two", clientOperationId: operation, recipient, amountUsd: 5, offerRevision: 1,
+  }).outcome, "operation_conflict");
+});
+
+test("migration 0029 binds exact operation retries to their canonical subject", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/0029_payment_operation_subject.sql", import.meta.url), "utf8").catch(() => "");
+  assert.match(sql, /create or replace function reserve_creator_payment_intent/i);
+  for (const field of ["recipient", "resource_kind", "resource_id", "amount_usdc_units"]) {
+    assert.match(sql, new RegExp(`v_intent\\.${field}[\\s\\S]{0,100}(p_|v_)`, "i"));
+  }
+  assert.match(sql, /operation_conflict/i);
+  assert.match(sql, /create or replace function reserve_commerce_payment_intent/i);
+  assert.match(sql, /v_intent\.product_id[\s\S]{0,100}p_product_id/i);
+  assert.match(sql, /v_intent\.offer_revision[\s\S]{0,100}p_offer_revision/i);
+  assert.match(sql, /v_intent\.amount_usdc_units[\s\S]{0,100}p_amount_usdc_units/i);
+  const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
+  assert.match(quote, /operation_conflict/);
+  assert.match(quote, /p_offer_revision:\s*revision/);
+});
+
 test("migration 0028 keys retries by operation id and supersedes only unsent stale intents", async () => {
   const sql = await readFile(new URL("../supabase/migrations/0028_payment_operation_integrity.sql", import.meta.url), "utf8").catch(() => "");
   assert.match(sql, /add column if not exists client_operation_id text/i);
@@ -98,4 +177,8 @@ test("mainnet checks require the operation-integrity schema through 0028", async
   assert.match(preflight, /client_operation_id/);
   assert.match(drift, /0028/);
   assert.match(drift, /client_operation_id/);
+  assert.match(preflight, /0029/);
+  assert.match(preflight, /payment_operation_subject_version/);
+  assert.match(drift, /0029/);
+  assert.match(drift, /payment_operation_subject_version/);
 });

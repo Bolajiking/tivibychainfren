@@ -103,7 +103,7 @@ test("throwing browser storage never prevents immediate server settlement", asyn
     "the UI must warn only when an unpersisted real transfer also fails settlement");
   const afterTransfer = flow.indexOf("transferSent = true");
   const settlementCall = flow.indexOf("await settleWithBestEffortRecovery(", afterTransfer);
-  const localLedgerUpdate = flow.indexOf("finishLocalPayment(", afterTransfer);
+  const localLedgerUpdate = flow.indexOf("projectTerminalPayment(settlement, settled", afterTransfer);
   assert.ok(afterTransfer >= 0 && settlementCall > afterTransfer,
     "the full payment flow must attempt settlement after a real transfer");
   assert.ok(localLedgerUpdate > settlementCall,
@@ -145,7 +145,7 @@ test("mock intent schema binds payer and gives two digital buyers distinct trans
   assert.match(route, /parsed\.payer\s*!==\s*payer[\s\S]*intent_not_owned/,
     "mock settlement must reject cross-payer use before an idempotency lookup");
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
-  assert.match(quote, /mockPaymentIntentId\("buy",\s*walletAddress/);
+  assert.match(quote, /reserveMockCommercePaymentIntent\(\{[\s\S]*payer:\s*walletAddress/);
 });
 
 test("non-repeatable buy and subscription quotes reserve one active server intent", async () => {

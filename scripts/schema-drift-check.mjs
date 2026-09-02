@@ -79,6 +79,7 @@ const EXPECTATIONS = [
   ["0027", "rpc", "finalize_payment_recovery", null, "durable late/unfulfillable payment outcome"],
   ["0028", "column", "payment_intents", "client_operation_id", "durable intentional payment identity"],
   ["0028", "column", "payment_intents", "superseded_at", "safe unsent quote supersession"],
+  ["0029", "rpc", "payment_operation_subject_version", null, "exact operation-to-subject binding"],
 ];
 
 async function loadEnv() {

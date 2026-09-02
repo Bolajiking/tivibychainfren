@@ -131,8 +131,10 @@ test("local paid access is granted only after server settlement succeeds", async
   const settle = flow.indexOf("const confirmation = await settleWithBestEffortRecovery(");
   const result = flow.indexOf("const settled = confirmation.settlement", settle);
   const classify = flow.indexOf("classifyCommercePaymentResult(settled)", settle);
-  const unlock = flow.indexOf("grantLocalAccess(unlockKeys)", settle);
-  assert.ok(settle >= 0 && result > settle && classify > result && unlock > classify);
+  const projection = flow.indexOf("projectTerminalPayment(settlement, settled", settle);
+  assert.ok(settle >= 0 && result > settle && classify > result && projection > classify);
+  const recovery = await readFile(new URL("../src/lib/payment-recovery.ts", import.meta.url), "utf8");
+  assert.match(recovery, /shouldGrantLocalAccess\(args\.result\)[\s\S]*grantAccess/);
 });
 
 test("USDC transfer matching binds contract, sender, recipient and exact quoted units", () => {

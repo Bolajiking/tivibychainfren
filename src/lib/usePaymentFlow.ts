@@ -13,12 +13,12 @@ import {
   clearPendingPaymentAction,
   loadPendingPayment,
   loadPendingPaymentAction,
-  runBestEffortLocalEffects,
+  hasProjectedTransaction,
+  runTerminalPaymentProjection,
   savePendingPaymentAction,
   samePendingSettlement,
   settleWithBestEffortRecovery,
   samePendingPaymentAction,
-  shouldGrantLocalAccess,
   type PendingPaymentAction,
   type PendingSettlement,
 } from "@/lib/payment-recovery";
@@ -71,15 +71,17 @@ export function usePaymentFlow() {
   }, []);
 
   const finishLocalPayment = useCallback((args: PendingSettlement, productName?: string, recipientName?: string) => {
-    spend(args.amountUsd);
-    if (args.moment !== "fund") {
-      addTransaction({
-        kind: args.moment as WalletTxKind,
-        label: txLabel(args.moment, productName, recipientName),
-        sub: recipientName ?? "TVinBio",
-        amountUsd: -args.amountUsd,
-        txHash: args.txHash,
-      });
+    if (!hasProjectedTransaction(args.txHash, useSession.getState().transactions)) {
+      spend(args.amountUsd);
+      if (args.moment !== "fund") {
+        addTransaction({
+          kind: args.moment as WalletTxKind,
+          label: txLabel(args.moment, productName, recipientName),
+          sub: recipientName ?? "TVinBio",
+          amountUsd: -args.amountUsd,
+          txHash: args.txHash,
+        });
+      }
     }
     void refreshBalance();
   }, [spend, addTransaction]);
@@ -87,6 +89,23 @@ export function usePaymentFlow() {
   const grantLocalAccess = useCallback((unlockKeys: string[]) => {
     unlockKeys.forEach(markUnlocked);
   }, [markUnlocked]);
+
+  const projectTerminalPayment = useCallback((
+    settlement: PendingSettlement,
+    settled: Parameters<typeof runTerminalPaymentProjection>[0]["result"],
+    fallbackUnlockKeys: string[] = [],
+    fallbackRecipientName?: string,
+  ) => {
+    runTerminalPaymentProjection({
+      settlement,
+      result: settled,
+      unlockKeys: settlement.unlockKeys ?? fallbackUnlockKeys,
+      projectLedger: () => finishLocalPayment(
+        settlement, settlement.product?.name, settlement.recipientName ?? fallbackRecipientName,
+      ),
+      grantAccess: grantLocalAccess,
+    });
+  }, [finishLocalPayment, grantLocalAccess]);
 
   const run = useCallback(
     async ({ moment, amountUsd, recipient, unlockKeys = [], resource, product, checkoutSessionId, message, sender, recipientName }: RunArgs): Promise<PaymentRunResult | null> => {
@@ -114,6 +133,7 @@ export function usePaymentFlow() {
             const settled = await settlePayment(existing);
             const classification = classifyCommercePaymentResult(settled);
             if (classification.kind === "retryable") throw new Error(classification.error);
+            projectTerminalPayment(existing, settled, unlockKeys, recipientName);
             clearPendingPayment(existing.txHash);
             clearPendingPaymentAction(existing.paymentIntentId);
             setPendingSettlement(null);
@@ -184,6 +204,8 @@ export function usePaymentFlow() {
               checkoutSessionId,
               message,
               sender,
+              unlockKeys,
+              recipientName,
             };
           }
           if (!actionPersisted) {
@@ -215,10 +237,7 @@ export function usePaymentFlow() {
           const settled = confirmation.settlement;
           const classification = classifyCommercePaymentResult(settled);
           if (classification.kind === "retryable") throw new Error(classification.error);
-          runBestEffortLocalEffects([
-            () => finishLocalPayment(settlement, settlement.product?.name, recipientName),
-            ...(shouldGrantLocalAccess(settled) ? [() => grantLocalAccess(unlockKeys)] : []),
-          ]);
+          projectTerminalPayment(settlement, settled, unlockKeys, recipientName);
 
           setPhase("success");
           setPendingSettlement(null);
@@ -245,7 +264,7 @@ export function usePaymentFlow() {
         setIsBusy(false);
       }
     },
-    [user, finishLocalPayment, grantLocalAccess, pendingSettlement],
+    [user, pendingSettlement, projectTerminalPayment],
   );
 
   const retrySettlement = useCallback(async (): Promise<PaymentRunResult | null> => {
@@ -260,6 +279,7 @@ export function usePaymentFlow() {
       const settled = await settlePayment(attempt);
       const classification = classifyCommercePaymentResult(settled);
       if (classification.kind === "retryable") throw new Error(classification.error);
+      projectTerminalPayment(attempt, settled);
       setPendingSettlement(null);
       clearPendingPayment(attempt.txHash);
       clearPendingPaymentAction(attempt.paymentIntentId);
@@ -275,7 +295,7 @@ export function usePaymentFlow() {
       inFlight.current.release();
       setIsBusy(false);
     }
-  }, [pendingSettlement]);
+  }, [pendingSettlement, projectTerminalPayment]);
 
   return { phase, error, errorCode, isBusy, run, retrySettlement, hasPendingSettlement: pendingSettlement !== null, reset };
 }
@@ -331,6 +351,8 @@ function paymentErrorMessage(code: string): string {
       return "This offer changed. Refresh and try again.";
     case "offer_changed_pending":
       return "This offer changed while a previous payment is still recoverable. Wait for confirmation before paying again.";
+    case "operation_conflict":
+      return "This payment operation belongs to a different checkout. No payment was sent; start again from the item you want.";
     case "intent_superseded":
       return "This unsent payment attempt was safely replaced. No payment was sent; retry to start a fresh checkout.";
     case "duplicate_payment_recovery_required":

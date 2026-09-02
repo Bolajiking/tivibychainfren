@@ -54,6 +54,7 @@ for (const procedure of [
   "reserve_privy_transfer_attempt", "reset_privy_transfer_attempt", "reserve_one_time_unlock_intent",
   "reserve_nonrepeatable_commerce_intent", "reserve_subscription_intent",
   "reserve_creator_payment_intent", "reserve_commerce_payment_intent", "finalize_payment_recovery",
+  "payment_operation_subject_version",
 ]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
@@ -64,6 +65,11 @@ if (!intentSchemaText.includes("client_operation_id") || !intentSchemaText.inclu
   fail("production payment_intents is missing operation-integrity columns from migration 0028");
 }
 ok("durable client payment operations through migration 0028");
+const commerceReservationRpc = JSON.stringify(schema.paths?.["/rpc/reserve_commerce_payment_intent"] ?? {});
+if (!commerceReservationRpc.includes("p_offer_revision") || !commerceReservationRpc.includes("p_amount_usdc_units")) {
+  fail("production payment operation subject binding from migration 0029 is missing");
+}
+ok("exact payment operation subjects through migration 0029");
 
 const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");

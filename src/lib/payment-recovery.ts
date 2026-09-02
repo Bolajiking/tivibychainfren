@@ -1,12 +1,17 @@
 import type { CommerceSettlementOutcome } from "@/lib/commerce";
 import type { SettlementRequestArgs, SettlementResponse } from "@/lib/payment-settlement";
 
-export type PendingSettlement = SettlementRequestArgs;
+type LocalProjectionMetadata = {
+  unlockKeys?: string[];
+  recipientName?: string;
+};
+
+export type PendingSettlement = SettlementRequestArgs & LocalProjectionMetadata;
 export const PENDING_PAYMENT_STORAGE_KEY = "tvinbio-pending-payment-v1";
 export const PENDING_PAYMENT_ACTION_STORAGE_KEY = "tvinbio-pending-payment-action-v1";
 export const PENDING_TRANSFER_STORAGE_KEY = "tvinbio-pending-transfer-v1";
 
-export type PendingPaymentAction = Omit<SettlementRequestArgs, "txHash"> & {
+export type PendingPaymentAction = Omit<PendingSettlement, "txHash"> & {
   paymentIntentId: string;
   /** Caller-generated identity for exactly one intentional payment operation. */
   clientOperationId?: string;
@@ -234,4 +239,23 @@ export function classifyCommercePaymentResult(result: SettlementResponse): Comme
 /** Paid-terminal outcomes have a receipt, but must never project access locally. */
 export function shouldGrantLocalAccess(result: SettlementResponse): boolean {
   return classifyCommercePaymentResult(result).kind === "settled";
+}
+
+export function hasProjectedTransaction(txHash: string, transactions: ReadonlyArray<{ txHash?: string }>): boolean {
+  const canonical = txHash.toLowerCase();
+  return transactions.some((transaction) => transaction.txHash?.toLowerCase() === canonical);
+}
+
+/** One terminal projection for normal confirmation and every recovery branch. */
+export function runTerminalPaymentProjection(args: {
+  settlement: Pick<PendingSettlement, "txHash">;
+  result: SettlementResponse;
+  unlockKeys: string[];
+  projectLedger: () => void;
+  grantAccess: (keys: string[]) => void;
+}) {
+  runBestEffortLocalEffects([
+    args.projectLedger,
+    ...(shouldGrantLocalAccess(args.result) ? [() => args.grantAccess(args.unlockKeys)] : []),
+  ]);
 }

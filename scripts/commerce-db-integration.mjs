@@ -479,6 +479,62 @@ BEGIN
     RAISE EXCEPTION 'unfulfilled commerce payment recovery case failed: %', payment_result;
   END IF;
 END $commerce_recovery_case_test$;
+DO $operation_subject_conflict_test$
+DECLARE first_unlock jsonb; same_unlock jsonb; crossed_unlock jsonb;
+  first_tip jsonb; crossed_tip jsonb; first_buy jsonb; crossed_buy jsonb;
+BEGIN
+  IF payment_operation_subject_version() <> 29 THEN
+    RAISE EXCEPTION 'operation subject migration version missing';
+  END IF;
+  insert into videos (playback_id, creator_id, title, view_mode, amount, one_time_price_usdc_units)
+    values
+      ('operation-vod-one', '0x0000000000000000000000000000000000000002', 'Operation VOD one', 'one-time', 3, 3000000),
+      ('operation-vod-two', '0x0000000000000000000000000000000000000002', 'Operation VOD two', 'one-time', 3, 3000000);
+  first_unlock := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000024', 'unlock',
+    '0x0000000000000000000000000000000000000002', 3000000,
+    'video', 'operation-vod-one', null, null, '70000000-0000-4000-8000-000000000001');
+  same_unlock := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000024', 'unlock',
+    '0x0000000000000000000000000000000000000002', 3000000,
+    'video', 'operation-vod-one', null, null, '70000000-0000-4000-8000-000000000001');
+  crossed_unlock := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000024', 'unlock',
+    '0x0000000000000000000000000000000000000002', 3000000,
+    'video', 'operation-vod-two', null, null, '70000000-0000-4000-8000-000000000001');
+  IF same_unlock->>'payment_intent_id' <> first_unlock->>'payment_intent_id'
+    OR crossed_unlock->>'outcome' <> 'operation_conflict' THEN
+    RAISE EXCEPTION 'same-price cross-resource operation conflict failed: %, %, %', first_unlock, same_unlock, crossed_unlock;
+  END IF;
+
+  first_tip := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000025', 'tip',
+    '0x0000000000000000000000000000000000000002', 1000000,
+    null, null, 'first tip', 'Fan', '80000000-0000-4000-8000-000000000001');
+  crossed_tip := reserve_creator_payment_intent(
+    '0x0000000000000000000000000000000000000025', 'tip',
+    '0x0000000000000000000000000000000000000002', 2000000,
+    null, null, 'second tip', 'Fan', '80000000-0000-4000-8000-000000000001');
+  IF first_tip->>'outcome' <> 'reserved' OR crossed_tip->>'outcome' <> 'operation_conflict' THEN
+    RAISE EXCEPTION 'conflicting tip operation was reused: %, %', first_tip, crossed_tip;
+  END IF;
+
+  insert into products (id, creator_id, name, price, product_type, inventory, allow_repeat_purchase)
+    values
+      ('operation-product-one', '0x0000000000000000000000000000000000000002', 'Operation product one', 5, 'digital', null, true),
+      ('operation-product-two', '0x0000000000000000000000000000000000000002', 'Operation product two', 5, 'digital', null, true);
+  first_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000026', 'operation-product-one',
+    '90000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 5000000, 1);
+  crossed_buy := reserve_commerce_payment_intent(
+    '0x0000000000000000000000000000000000000026', 'operation-product-two',
+    '90000000-0000-4000-8000-000000000001',
+    '0x0000000000000000000000000000000000000002', 5000000, 1);
+  IF first_buy->>'outcome' <> 'reserved' OR crossed_buy->>'outcome' <> 'operation_conflict' THEN
+    RAISE EXCEPTION 'conflicting product operation was reused: %, %', first_buy, crossed_buy;
+  END IF;
+END $operation_subject_conflict_test$;
 ROLLBACK;
 `;
 

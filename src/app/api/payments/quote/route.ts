@@ -3,10 +3,9 @@ import { MOCK_MODE } from "@/lib/config";
 import { resolveOwner, authError } from "@/lib/auth/owner";
 import { supabaseAdmin } from "@/lib/db/client";
 import { products } from "@/lib/mock/seed";
-import { isMockCheckoutSessionValid, reserveMockCreatorPaymentIntent } from "@/lib/commerce-mock";
+import { isMockCheckoutSessionValid, reserveMockCommercePaymentIntent, reserveMockCreatorPaymentIntent } from "@/lib/commerce-mock";
 import { normalizeAddress, isEvmAddress } from "@/lib/access";
 import { asRecord } from "@/lib/input-normalizers";
-import { mockPaymentIntentId } from "@/lib/payment-settlement";
 
 type PayableMoment = "unlock" | "subscribe" | "tip" | "buy";
 type Resource = { kind: "stream" | "video"; playbackId: string };
@@ -53,6 +52,7 @@ export async function POST(req: Request) {
     // also protects repeatable items from a lost-response double charge.
     const reserved = await db.rpc("reserve_commerce_payment_intent", {
       p_payer: payer, p_product_id: productId, p_client_operation_id: clientOperationId,
+      p_recipient: destination, p_amount_usdc_units: units, p_offer_revision: revision,
     });
     return reservedQuote(reserved, { destination, units, fulfillmentKind, revision });
   }
@@ -124,8 +124,10 @@ function reservedQuote(
   if (reserved.error || !reserved.data) return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
   const intent = asRecord(Array.isArray(reserved.data) ? reserved.data[0] : reserved.data);
   const outcome = optionalString(intent.outcome);
-  if (outcome === "duplicate_purchase" || outcome === "offer_changed_pending"
-    || outcome === "physical_payments_unavailable") return bad(outcome, outcome === "offer_changed_pending" ? 409 : 400);
+  if (outcome === "duplicate_purchase" || outcome === "offer_changed_pending" || outcome === "operation_conflict"
+    || outcome === "price_or_product_changed" || outcome === "physical_payments_unavailable") {
+    return bad(outcome, outcome === "offer_changed_pending" || outcome === "operation_conflict" ? 409 : 400);
+  }
   const intentId = optionalString(intent.payment_intent_id);
   if (outcome !== "reserved" || !intentId
     || normalizeAddress(String(intent.recipient ?? "")) !== expected.destination
@@ -146,7 +148,12 @@ function mockQuote(moment: PayableMoment, input: Record<string, unknown>, wallet
     const fulfillmentKind = product.productType === "merch" || product.productType === "physical" ? "physical" : "digital";
     const checkoutSessionId = optionalString(input.checkoutSessionId);
     if (fulfillmentKind === "physical" && !isMockCheckoutSessionValid(checkoutSessionId, walletAddress, product.id, 1)) return bad("checkout_required");
-    return quote({ paymentIntentId: mockPaymentIntentId("buy", walletAddress, product.id, checkoutSessionId, clientOperationId), destination: product.creatorId, amountUsd: product.price, fulfillmentKind, offerRevision: 1 });
+    const reserved = reserveMockCommercePaymentIntent({
+      payer: walletAddress, productId: product.id, clientOperationId, recipient: product.creatorId,
+      amountUsd: product.price, offerRevision: 1, ...(checkoutSessionId ? { checkoutSessionId } : {}),
+    });
+    if (reserved.outcome !== "reserved") return bad(reserved.outcome, 409);
+    return quote({ paymentIntentId: reserved.paymentIntentId, destination: product.creatorId, amountUsd: product.price, fulfillmentKind, offerRevision: 1 });
   }
   const creatorId = normalizeAddress(String(input.creatorId ?? ""));
   const amount = Number(input.amountUsd);
