@@ -87,6 +87,26 @@ test("plan amounts are positive exact USDC base-unit integers", () => {
   );
 });
 
+test("USDC units fit PostgreSQL bigint and round-trip through JSON as decimal strings", () => {
+  const max = 9223372036854775807n;
+  assert.equal(
+    access.validatePlan({ billingKind: "one_time", durationKind: "permanent", amountUsdcUnits: max }).ok,
+    true,
+  );
+  assert.deepEqual(
+    access.validatePlan({ billingKind: "one_time", durationKind: "permanent", amountUsdcUnits: max + 1n }),
+    { ok: false, error: "invalid_amount_usdc_units" },
+  );
+
+  const encoded = access.serializeUsdcUnitsDto(max);
+  assert.deepEqual(encoded, { ok: true, value: "9223372036854775807" });
+  assert.equal(JSON.stringify({ amountUsdcUnits: encoded.value }), '{"amountUsdcUnits":"9223372036854775807"}');
+  assert.deepEqual(access.parseUsdcUnitsDto(JSON.parse(JSON.stringify(encoded.value))), { ok: true, value: max });
+  for (const invalid of ["01", "+1", "1.0", "0", "9223372036854775808", 1, null]) {
+    assert.equal(access.parseUsdcUnitsDto(invalid).ok, false);
+  }
+});
+
 test("content policies require a positive price exactly when one-time sale is included", () => {
   for (const policy of ["one_time_only", "members_or_one_time"]) {
     assert.equal(access.validateContentPolicy({ resourceKind: "vod", policy }).ok, false);
@@ -175,4 +195,79 @@ test("content entitlements are scoped to exactly one normalized buyer and resour
       },
     },
   );
+});
+
+test("timestamps require real RFC3339 dates with an explicit timezone and normalize to UTC", () => {
+  const grant = access.validateChannelAccessGrant({
+    id: "grant-2",
+    creatorId: CREATOR,
+    memberWallet: MEMBER,
+    sourcePlanId: "plan-1",
+    sourcePlanRevision: 1,
+    sourcePaymentId: "payment-3",
+    grantKind: "fixed_term",
+    startsAt: "2026-08-30T01:30:00+01:30",
+    expiresAt: "2026-09-01T02:00:00+02:00",
+  });
+  assert.equal(grant.ok, true);
+  assert.equal(grant.value.startsAt, "2026-08-30T00:00:00.000Z");
+  assert.equal(grant.value.expiresAt, "2026-09-01T00:00:00.000Z");
+
+  for (const startsAt of [
+    "2026-08-30T00:00:00",
+    "2026-02-30T00:00:00Z",
+    "2026-13-01T00:00:00Z",
+    "2026-01-01 00:00:00Z",
+    "not-a-date",
+  ]) {
+    assert.deepEqual(
+      access.validateChannelAccessGrant({
+        id: "grant-bad",
+        creatorId: CREATOR,
+        memberWallet: MEMBER,
+        sourcePlanId: "plan-1",
+        sourcePlanRevision: 1,
+        sourcePaymentId: "payment-bad",
+        grantKind: "permanent",
+        startsAt,
+        expiresAt: null,
+      }),
+      { ok: false, error: "invalid_grant_start" },
+    );
+  }
+
+  const entitlement = access.validateContentEntitlement({
+    id: "entitlement-offset",
+    buyerWallet: MEMBER,
+    creatorId: CREATOR,
+    resourceKind: "vod",
+    resourceId: "vod-1",
+    sourceOfferRevision: 1,
+    sourcePaymentId: "payment-4",
+    settledAt: "2026-08-30T01:00:00+01:00",
+  });
+  assert.equal(entitlement.ok, true);
+  assert.equal(entitlement.value.settledAt, "2026-08-30T00:00:00.000Z");
+});
+
+test("every public validator rejects malformed unknown input without throwing", () => {
+  const malformed = [null, undefined, 1, "bad", true, [], [null], { nested: { surprise: true } }];
+  for (const value of malformed) {
+    for (const validate of [
+      access.validatePlan,
+      access.validateContentPolicy,
+      access.validateChannelAccessGrant,
+      access.validateContentEntitlement,
+    ]) {
+      assert.doesNotThrow(() => validate(value));
+      assert.equal(validate(value).ok, false);
+    }
+  }
+
+  for (const value of [null, undefined, 1, "bad", true, { nested: { surprise: true } }]) {
+    assert.doesNotThrow(() => access.validateChannelPlans(value));
+    assert.equal(access.validateChannelPlans(value).ok, false);
+  }
+  assert.doesNotThrow(() => access.validateChannelPlans([null]));
+  assert.equal(access.validateChannelPlans([null]).ok, false);
 });

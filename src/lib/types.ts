@@ -178,7 +178,15 @@ export type ContentAccessPolicy =
   | "one_time_only"
   | "members_or_one_time";
 export type ResourceKind = "livestream" | "vod";
-export type NormalizedWalletAddress = `0x${string}`;
+declare const normalizedWalletAddressBrand: unique symbol;
+export type NormalizedWalletAddress = string & {
+  readonly [normalizedWalletAddressBrand]: "NormalizedWalletAddress";
+};
+declare const usdcUnitsDtoBrand: unique symbol;
+/** JSON-safe, canonical positive decimal representation of USDC base units. */
+export type UsdcUnitsDto = string & {
+  readonly [usdcUnitsDtoBrand]: "UsdcUnitsDto";
+};
 
 export interface PlanRevision {
   planId: string;
