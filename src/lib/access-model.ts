@@ -41,6 +41,7 @@ export interface ValidatedContentPolicy {
 
 const WALLET_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 const RFC3339_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))$/;
+const CANONICAL_UTC_RFC3339_PATTERN = /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const GRANT_KINDS: readonly ChannelGrantKind[] = ["permanent", "fixed_term", "recurring_term"];
 const ONE_TIME_POLICIES = new Set<ContentAccessPolicy>(["one_time_only", "members_or_one_time"]);
 
@@ -243,7 +244,9 @@ function normalizeRfc3339Timestamp(value: unknown): string | null {
   if (day < 1 || day > daysInMonth) return null;
   if (zone !== "Z" && (Number(offsetHourText) > 23 || Number(offsetMinuteText) > 59)) return null;
   const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+  if (!Number.isFinite(timestamp)) return null;
+  const normalized = new Date(timestamp).toISOString();
+  return CANONICAL_UTC_RFC3339_PATTERN.test(normalized) ? normalized : null;
 }
 
 export function validateChannelAccessGrant(input: unknown): ValidationResult<ChannelAccessGrant> {

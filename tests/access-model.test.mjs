@@ -250,6 +250,49 @@ test("timestamps require real RFC3339 dates with an explicit timezone and normal
   assert.equal(entitlement.value.settledAt, "2026-08-30T00:00:00.000Z");
 });
 
+test("normalized timestamps stay within four-digit RFC3339 years and revalidate idempotently", () => {
+  for (const settledAt of [
+    "9999-12-31T23:59:59-23:59",
+    "0001-01-01T00:00:00+23:59",
+  ]) {
+    assert.deepEqual(
+      access.validateContentEntitlement({
+        id: "entitlement-boundary",
+        buyerWallet: MEMBER,
+        creatorId: CREATOR,
+        resourceKind: "vod",
+        resourceId: "vod-boundary",
+        sourceOfferRevision: 1,
+        sourcePaymentId: "payment-boundary",
+        settledAt,
+      }),
+      { ok: false, error: "invalid_settled_at" },
+    );
+  }
+
+  for (const settledAt of [
+    "0001-01-01T00:00:00Z",
+    "9999-12-31T23:59:59Z",
+    "2026-08-30T01:00:00+01:00",
+  ]) {
+    const first = access.validateContentEntitlement({
+      id: "entitlement-valid-boundary",
+      buyerWallet: MEMBER,
+      creatorId: CREATOR,
+      resourceKind: "vod",
+      resourceId: "vod-valid-boundary",
+      sourceOfferRevision: 1,
+      sourcePaymentId: "payment-valid-boundary",
+      settledAt,
+    });
+    assert.equal(first.ok, true);
+    assert.match(first.value.settledAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+    const second = access.validateContentEntitlement({ ...first.value });
+    assert.deepEqual(second, first);
+  }
+});
+
 test("every public validator rejects malformed unknown input without throwing", () => {
   const malformed = [null, undefined, 1, "bad", true, [], [null], { nested: { surprise: true } }];
   for (const value of malformed) {
