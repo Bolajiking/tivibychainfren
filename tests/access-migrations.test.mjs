@@ -27,33 +27,41 @@ test("access migration creates separate least-privilege domains", async () => {
 test("wallets, money, plan terms, and scoped identities are constrained", async () => {
   const sql = await readFile(migrationUrl, "utf8");
 
-  assert.match(sql, /check \(\s*creator_id = lower\(trim\(creator_id\)\)[\s\S]*?length\(trim\(creator_id\)\) > 0/i);
-  assert.match(sql, /check \(\s*follower_address = lower\(trim\(follower_address\)\)[\s\S]*?length\(trim\(follower_address\)\) > 0/i);
-  assert.match(sql, /check \(\s*member_address = lower\(trim\(member_address\)\)[\s\S]*?length\(trim\(member_address\)\) > 0/i);
-  assert.match(sql, /check \(\s*buyer_address = lower\(trim\(buyer_address\)\)[\s\S]*?length\(trim\(buyer_address\)\) > 0/i);
+  for (const column of ["creator_id", "follower_address", "member_address", "buyer_address", "payout_recipient"]) {
+    assert.match(sql, new RegExp(`${column} = lower\\(${column}\\)[\\s\\S]*?${column} ~ '\\^0x\\[0-9a-f\\]\\{40\\}\\$'`, "i"));
+  }
   assert.match(sql, /amount_usdc_units bigint not null check \(amount_usdc_units > 0\)/i);
   assert.match(sql, /billing_kind = 'one_time'[\s\S]*duration_kind in \('permanent', 'fixed'\)[\s\S]*recurring_interval is null/i);
   assert.match(sql, /billing_kind = 'recurring'[\s\S]*duration_kind is null[\s\S]*recurring_interval in \('monthly', 'annual'\)/i);
   assert.match(sql, /unique \(creator_id, follower_address\)/i);
   assert.match(sql, /unique \(plan_id, revision\)/i);
   assert.match(sql, /unique \(creator_id, member_address\)/i);
-  assert.match(sql, /unique \(resource_kind, resource_id\)/i);
+  assert.match(sql, /unique \(creator_id, resource_kind, resource_id, offer_revision\)/i);
+  assert.match(sql, /unique index[\s\S]*\(resource_kind, resource_id\)[\s\S]*where is_current/i);
   assert.match(sql, /unique \(buyer_address, resource_kind, resource_id\)/i);
   assert.match(sql, /unique \(source_payment_id\)/i);
+  assert.match(sql, /foreign key[\s\S]*\(creator_id, resource_kind, resource_id, source_offer_revision\)[\s\S]*references content_access_policies/i);
+  assert.match(sql, /create trigger content_access_policy_revision_immutable/i);
 });
 
 test("migration backfills only proven access and quarantines ambiguity", async () => {
   const sql = await readFile(migrationUrl, "utf8");
 
-  assert.match(sql, /insert into channel_follows[\s\S]*from subscriptions[\s\S]*where view_mode = 'free'[\s\S]*group by lower\(creator_id\), lower\(subscriber_address\)[\s\S]*on conflict do nothing/i);
+  assert.match(sql, /insert into channel_follows[\s\S]*from subscriptions[\s\S]*where view_mode = 'free'[\s\S]*\^0x\[0-9a-f\]\{40\}\$[\s\S]*exists \(select 1 from creators/i);
   assert.match(sql, /insert into channel_access_grants[\s\S]*where s\.view_mode = 'monthly'[\s\S]*s\.expires_at is not null/i);
-  assert.match(sql, /insert into content_entitlements[\s\S]*cross join lateral unnest\([sv]\.paid_users\)/i);
+  assert.match(sql, /insert into content_entitlements[\s\S]*cross join lateral unnest\([sv]\.paid_users\)[\s\S]*\^0x\[0-9a-f\]\{40\}\$/i);
+  assert.match(sql, /invalid_paid_user_wallet/i);
+  assert.match(sql, /invalid_wallet_identity/i);
+  assert.match(sql, /orphan_creator/i);
+  assert.match(sql, /'legacy-subscription:' \|\| id::text/i);
+  assert.match(sql, /legacy_tx_hash/i);
   assert.match(sql, /when (?:\w+\.)?view_mode = 'free' then 'public'/i);
   assert.match(sql, /when (?:\w+\.)?view_mode = 'one-time'[\s\S]*then 'one_time_only'/i);
   assert.match(sql, /one_time_price_usdc_units > 0/i);
   assert.match(sql, /ambiguous_resource_policy/i);
   assert.match(sql, /resolution_state = 'legacy_only'/i);
-  assert.match(sql, /on conflict[\s\S]*do nothing/i);
+  assert.match(sql, /on conflict \(creator_id, follower_address\) do nothing/i);
+  assert.match(sql, /on conflict \(legacy_source_subscription_id\) do nothing/i);
   assert.doesNotMatch(sql, /delete from (subscriptions|streams|videos)|drop (table|column).*?(subscriptions|streams|videos)/i);
 });
 
@@ -68,6 +76,11 @@ test("database checker proves migration, isolation, and rollback-only execution"
   const check = await readFile(checkUrl, "utf8");
   for (const proof of [
     "follow source count",
+    "provable grant source count",
+    "ambiguous subscription quarantine count",
+    "superseded legacy grant quarantine count",
+    "source payment collision parity",
+    "invalid wallet quarantine count",
     "duplicate follows",
     "duplicate channel relationships",
     "duplicate source payments",
@@ -76,7 +89,14 @@ test("database checker proves migration, isolation, and rollback-only execution"
     "row level security",
     "store entitlement isolation",
     "legacy reader preservation",
+    "constraint definition",
   ]) assert.match(check, new RegExp(proof, "i"));
+  assert.match(check, /pg_constraint/i);
+  assert.match(check, /pg_get_constraintdef/i);
+  assert.match(check, /phase[\s\S]*in \('compare', 'new_reads', 'legacy_rollback_closed'\)/i);
+  const liveInvariant = check.slice(check.indexOf("const invariantSql"), check.indexOf("let sql;"));
+  assert.doesNotMatch(liveInvariant, /access_feature_state[^;]*<> 'compare'/i);
+  assert.match(check, /fixture[\s\S]*phase[\s\S]*<> 'compare'/i);
   assert.match(check, /ACCESS_TEST_DATABASE_CONFIRM/);
   assert.match(check, /rollback-only/);
   assert.match(check, /BEGIN;/);

@@ -43,24 +43,20 @@ DECLARE
   v_count bigint;
   v_quarantine bigint;
 BEGIN
-  -- follow source count: every valid unique legacy free pair maps exactly once.
+  -- follow source count: every valid, non-orphan legacy free pair maps.
   SELECT count(*) INTO v_count FROM (
-    SELECT lower(creator_id), lower(subscriber_address)
-    FROM subscriptions WHERE view_mode = 'free'
-    GROUP BY lower(creator_id), lower(subscriber_address)
+    SELECT lower(s.creator_id), lower(s.subscriber_address)
+    FROM subscriptions s
+    WHERE s.view_mode = 'free'
+      AND lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+      AND lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
+      AND EXISTS (SELECT 1 FROM creators c WHERE c.creator_id = lower(s.creator_id)
+        AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$')
+    GROUP BY lower(s.creator_id), lower(s.subscriber_address)
     EXCEPT
     SELECT creator_id, follower_address FROM channel_follows
   ) missing_follows;
   IF v_count <> 0 THEN RAISE EXCEPTION 'follow source count mismatch: %', v_count; END IF;
-
-  SELECT count(*) INTO v_count FROM (
-    SELECT creator_id, follower_address FROM channel_follows
-    EXCEPT
-    SELECT lower(creator_id), lower(subscriber_address)
-    FROM subscriptions WHERE view_mode = 'free'
-    GROUP BY lower(creator_id), lower(subscriber_address)
-  ) extra_follows;
-  IF v_count <> 0 THEN RAISE EXCEPTION 'follow target count mismatch: %', v_count; END IF;
 
   SELECT count(*) INTO v_count FROM (
     SELECT creator_id, follower_address FROM channel_follows
@@ -74,6 +70,81 @@ BEGIN
   ) duplicate_channel_relationships;
   IF v_count <> 0 THEN RAISE EXCEPTION 'duplicate channel relationships: %', v_count; END IF;
 
+  -- provable grant source count: every winning fixed legacy term maps by source id.
+  WITH ranked AS (
+    SELECT s.id, row_number() over (
+      PARTITION BY lower(s.creator_id), lower(s.subscriber_address)
+      ORDER BY s.expires_at desc, s.subscribed_at desc, s.id desc
+    ) relationship_rank
+    FROM subscriptions s
+    WHERE s.view_mode = 'monthly' AND s.amount > 0
+      AND s.expires_at IS NOT NULL AND s.expires_at > s.subscribed_at
+      AND lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+      AND lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
+      AND EXISTS (SELECT 1 FROM creators c WHERE c.creator_id = lower(s.creator_id)
+        AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$')
+  )
+  SELECT count(*) INTO v_count FROM (
+    SELECT id FROM ranked WHERE relationship_rank = 1
+    EXCEPT SELECT legacy_source_subscription_id FROM channel_access_grants
+      WHERE legacy_source_subscription_id IS NOT NULL
+  ) missing_grants;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'provable grant source count mismatch: %', v_count; END IF;
+
+  WITH ranked AS (
+    SELECT s.id, row_number() over (
+      PARTITION BY lower(s.creator_id), lower(s.subscriber_address)
+      ORDER BY s.expires_at desc, s.subscribed_at desc, s.id desc
+    ) relationship_rank
+    FROM subscriptions s
+    WHERE s.view_mode = 'monthly' AND s.amount > 0
+      AND s.expires_at IS NOT NULL AND s.expires_at > s.subscribed_at
+      AND lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+      AND lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
+      AND EXISTS (SELECT 1 FROM creators c WHERE c.creator_id = lower(s.creator_id)
+        AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$')
+  )
+  SELECT count(*) INTO v_count FROM (
+    SELECT legacy_source_subscription_id FROM channel_access_grants
+      WHERE legacy_source_subscription_id IS NOT NULL
+    EXCEPT SELECT id FROM ranked WHERE relationship_rank = 1
+  ) extra_grants;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'provable grant target count mismatch: %', v_count; END IF;
+
+  -- superseded legacy grant quarantine count: non-winning valid rows are visible.
+  WITH ranked AS (
+    SELECT s.id, row_number() over (
+      PARTITION BY lower(s.creator_id), lower(s.subscriber_address)
+      ORDER BY s.expires_at desc nulls last, s.subscribed_at desc, s.id desc
+    ) relationship_rank
+    FROM subscriptions s
+    WHERE s.view_mode = 'monthly' AND s.amount > 0
+      AND s.expires_at IS NOT NULL AND s.expires_at > s.subscribed_at
+      AND lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+      AND lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
+      AND EXISTS (SELECT 1 FROM creators c WHERE c.creator_id = lower(s.creator_id)
+        AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$')
+  )
+  SELECT count(*) INTO v_count FROM ranked r
+  LEFT JOIN access_migration_quarantine q ON q.source_table = 'subscriptions'
+    AND q.source_key = r.id::text AND q.reason = 'superseded_legacy_channel_grant'
+  WHERE r.relationship_rank > 1 AND q.id IS NULL;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'superseded legacy grant quarantine count mismatch: %', v_count; END IF;
+
+  -- Source payment collision parity: duplicate legacy hashes cannot collapse grants.
+  WITH duplicate_hashes AS (
+    SELECT lower(tx_hash) tx_hash FROM subscriptions
+    WHERE tx_hash IS NOT NULL AND view_mode = 'monthly'
+    GROUP BY lower(tx_hash) HAVING count(*) > 1
+  )
+  SELECT count(*) INTO v_count
+  FROM channel_access_grants g
+  JOIN subscriptions s ON s.id = g.legacy_source_subscription_id
+  JOIN duplicate_hashes d ON d.tx_hash = lower(s.tx_hash)
+  WHERE g.source_payment_id <> 'legacy-subscription:' || s.id::text
+     OR g.legacy_tx_hash IS DISTINCT FROM lower(s.tx_hash);
+  IF v_count <> 0 THEN RAISE EXCEPTION 'source payment collision parity mismatch: %', v_count; END IF;
+
   SELECT count(*) INTO v_count FROM (
     SELECT source_payment_id FROM channel_access_grants GROUP BY source_payment_id HAVING count(*) > 1
     UNION ALL
@@ -82,13 +153,19 @@ BEGIN
   IF v_count <> 0 THEN RAISE EXCEPTION 'duplicate source payments: %', v_count; END IF;
 
   SELECT count(*) INTO v_count FROM (
-    SELECT 'livestream'::text resource_kind, s.playback_id resource_id, lower(trim(p.wallet)) buyer_address
+    SELECT 'livestream'::text resource_kind, s.playback_id resource_id, p.wallet buyer_address
     FROM streams s CROSS JOIN LATERAL unnest(s.paid_users) p(wallet)
-    WHERE p.wallet is not null and length(trim(p.wallet)) > 0
+    JOIN content_access_policies policy ON policy.creator_id = lower(s.creator_id)
+      AND policy.resource_kind = 'livestream' AND policy.resource_id = s.playback_id
+      AND policy.offer_revision = 1
+    WHERE p.wallet ~ '^0x[0-9a-f]{40}$'
     UNION
-    SELECT 'vod', v.playback_id, lower(trim(p.wallet))
+    SELECT 'vod', v.playback_id, p.wallet
     FROM videos v CROSS JOIN LATERAL unnest(v.paid_users) p(wallet)
-    WHERE p.wallet is not null and length(trim(p.wallet)) > 0
+    JOIN content_access_policies policy ON policy.creator_id = lower(v.creator_id)
+      AND policy.resource_kind = 'vod' AND policy.resource_id = v.playback_id
+      AND policy.offer_revision = 1
+    WHERE p.wallet ~ '^0x[0-9a-f]{40}$'
     EXCEPT
     SELECT resource_kind, resource_id, buyer_address FROM content_entitlements
     WHERE source_payment_id like 'legacy-paid-user:%'
@@ -100,21 +177,33 @@ BEGIN
     WHERE source_payment_id like 'legacy-paid-user:%'
     EXCEPT
     (
-      SELECT 'livestream'::text, s.playback_id, lower(trim(p.wallet))
+      SELECT 'livestream'::text, s.playback_id, p.wallet
       FROM streams s CROSS JOIN LATERAL unnest(s.paid_users) p(wallet)
-      WHERE p.wallet is not null and length(trim(p.wallet)) > 0
+      JOIN content_access_policies policy ON policy.creator_id = lower(s.creator_id)
+        AND policy.resource_kind = 'livestream' AND policy.resource_id = s.playback_id
+        AND policy.offer_revision = 1
+      WHERE p.wallet ~ '^0x[0-9a-f]{40}$'
       UNION
-      SELECT 'vod', v.playback_id, lower(trim(p.wallet))
+      SELECT 'vod', v.playback_id, p.wallet
       FROM videos v CROSS JOIN LATERAL unnest(v.paid_users) p(wallet)
-      WHERE p.wallet is not null and length(trim(p.wallet)) > 0
+      JOIN content_access_policies policy ON policy.creator_id = lower(v.creator_id)
+        AND policy.resource_kind = 'vod' AND policy.resource_id = v.playback_id
+        AND policy.offer_revision = 1
+      WHERE p.wallet ~ '^0x[0-9a-f]{40}$'
     )
   ) extra_content_entitlements;
   IF v_count <> 0 THEN RAISE EXCEPTION 'paid_users entitlement target count mismatch: %', v_count; END IF;
 
   SELECT count(*) INTO v_count FROM (
-    SELECT 'livestream'::text resource_kind, playback_id resource_id FROM streams
-    UNION ALL SELECT 'vod', playback_id FROM videos
-    EXCEPT SELECT resource_kind, resource_id FROM content_access_policies
+    SELECT 'livestream'::text resource_kind, s.playback_id resource_id
+    FROM streams s JOIN creators c ON c.creator_id = lower(s.creator_id)
+    WHERE lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+      AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$'
+    UNION ALL
+    SELECT 'vod', v.playback_id FROM videos v JOIN creators c ON c.creator_id = lower(v.creator_id)
+    WHERE lower(v.creator_id) ~ '^0x[0-9a-f]{40}$'
+      AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$'
+    EXCEPT SELECT resource_kind, resource_id FROM content_access_policies WHERE is_current
   ) missing_resource_policies;
   IF v_count <> 0 THEN RAISE EXCEPTION 'resource policy source count mismatch: %', v_count; END IF;
 
@@ -130,11 +219,14 @@ BEGIN
   IF v_count <> 0 THEN RAISE EXCEPTION 'contradictory plan fields: %', v_count; END IF;
 
   SELECT count(*) INTO v_count FROM (
-    SELECT creator_id FROM channel_follows WHERE creator_id <> lower(trim(creator_id))
-    UNION ALL SELECT follower_address FROM channel_follows WHERE follower_address <> lower(trim(follower_address))
-    UNION ALL SELECT creator_id FROM channel_access_grants WHERE creator_id <> lower(trim(creator_id))
-    UNION ALL SELECT member_address FROM channel_access_grants WHERE member_address <> lower(trim(member_address))
-    UNION ALL SELECT buyer_address FROM content_entitlements WHERE buyer_address <> lower(trim(buyer_address))
+    SELECT creator_id FROM channel_follows WHERE creator_id !~ '^0x[0-9a-f]{40}$'
+    UNION ALL SELECT follower_address FROM channel_follows WHERE follower_address !~ '^0x[0-9a-f]{40}$'
+    UNION ALL SELECT creator_id FROM channel_access_plans WHERE creator_id !~ '^0x[0-9a-f]{40}$'
+    UNION ALL SELECT payout_recipient FROM channel_access_plans WHERE payout_recipient !~ '^0x[0-9a-f]{40}$'
+    UNION ALL SELECT creator_id FROM channel_access_grants WHERE creator_id !~ '^0x[0-9a-f]{40}$'
+    UNION ALL SELECT member_address FROM channel_access_grants WHERE member_address !~ '^0x[0-9a-f]{40}$'
+    UNION ALL SELECT creator_id FROM content_access_policies WHERE creator_id !~ '^0x[0-9a-f]{40}$'
+    UNION ALL SELECT buyer_address FROM content_entitlements WHERE buyer_address !~ '^0x[0-9a-f]{40}$'
   ) noncanonical_wallets;
   IF v_count <> 0 THEN RAISE EXCEPTION 'normalized wallet invariant failed: %', v_count; END IF;
 
@@ -163,11 +255,59 @@ BEGIN
   SELECT count(*) INTO v_count FROM unnest(array[
     'channel_access_plans_creator_idx', 'channel_access_grants_member_idx',
     'channel_access_grants_plan_idx', 'content_access_policies_creator_idx',
+    'content_access_policies_current_idx', 'content_entitlements_policy_revision_idx',
     'content_entitlements_creator_idx', 'content_entitlements_resource_idx',
     'access_migration_quarantine_status_idx'
   ]) expected_index(name)
   WHERE to_regclass('public.' || expected_index.name) is null;
   IF v_count <> 0 THEN RAISE EXCEPTION 'access read/RLS indexes missing: %', v_count; END IF;
+
+  -- Constraint definition checks query the catalogs, not just current rows.
+  SELECT count(*) INTO v_count FROM (VALUES
+    ('channel_follows_creator_wallet', 'c'),
+    ('channel_follows_follower_wallet', 'c'),
+    ('channel_follows_identity', 'u'),
+    ('channel_access_plans_creator_wallet', 'c'),
+    ('channel_access_plans_recipient_wallet', 'c'),
+    ('channel_access_plans_terms', 'c'),
+    ('channel_access_plans_identity', 'u'),
+    ('channel_access_grants_creator_wallet', 'c'),
+    ('channel_access_grants_member_wallet', 'c'),
+    ('channel_access_grants_source', 'c'),
+    ('channel_access_grants_term', 'c'),
+    ('channel_access_grants_identity', 'u'),
+    ('channel_access_grants_source_payment', 'u'),
+    ('channel_access_grants_plan_revision', 'f'),
+    ('content_access_policies_creator_wallet', 'c'),
+    ('content_access_policies_offer', 'c'),
+    ('content_access_policies_identity', 'u'),
+    ('content_entitlements_buyer_wallet', 'c'),
+    ('content_entitlements_creator_wallet', 'c'),
+    ('content_entitlements_event_scope', 'c'),
+    ('content_entitlements_identity', 'u'),
+    ('content_entitlements_source_payment', 'u'),
+    ('content_entitlements_policy_revision', 'f')
+  ) required(name, kind)
+  LEFT JOIN pg_constraint c ON c.conname = required.name AND c.contype::text = required.kind
+  WHERE c.oid IS NULL;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'constraint definition missing or wrong type: %', v_count; END IF;
+
+  SELECT count(*) INTO v_count FROM pg_constraint c WHERE
+    (c.conname in ('channel_follows_creator_wallet', 'channel_follows_follower_wallet',
+      'channel_access_plans_creator_wallet', 'channel_access_plans_recipient_wallet',
+      'channel_access_grants_creator_wallet', 'channel_access_grants_member_wallet',
+      'content_access_policies_creator_wallet', 'content_entitlements_buyer_wallet',
+      'content_entitlements_creator_wallet')
+      AND position('^0x[0-9a-f]{40}$' in pg_get_constraintdef(c.oid)) = 0)
+    OR (c.conname = 'content_access_policies_identity'
+      AND position('UNIQUE (creator_id, resource_kind, resource_id, offer_revision)' in pg_get_constraintdef(c.oid)) = 0)
+    OR (c.conname = 'content_entitlements_policy_revision'
+      AND position('FOREIGN KEY (creator_id, resource_kind, resource_id, source_offer_revision)' in pg_get_constraintdef(c.oid)) = 0);
+  IF v_count <> 0 THEN RAISE EXCEPTION 'constraint definition does not enforce exact scope: %', v_count; END IF;
+  IF position('(resource_kind, resource_id) WHERE is_current' in
+      pg_get_indexdef('content_access_policies_current_idx'::regclass)) = 0 THEN
+    RAISE EXCEPTION 'constraint definition missing one current policy revision';
+  END IF;
 
   -- Store entitlement isolation: content authorization has no Store identity or FK.
   SELECT count(*) INTO v_count
@@ -193,7 +333,8 @@ BEGIN
   PERFORM paid_users FROM streams LIMIT 1;
   PERFORM paid_users FROM videos LIMIT 1;
 
-  IF (SELECT phase FROM access_feature_state WHERE feature_key = 'unified_access') <> 'compare' THEN
+  IF (SELECT count(*) FROM access_feature_state WHERE feature_key = 'unified_access'
+      AND phase in ('compare', 'new_reads', 'legacy_rollback_closed')) <> 1 THEN
     RAISE EXCEPTION 'unexpected access feature phase';
   END IF;
 
@@ -205,6 +346,53 @@ BEGIN
     AND q.source_key = p.resource_id
   WHERE p.resolution_state = 'legacy_only' AND q.id is null;
   IF v_count <> 0 THEN RAISE EXCEPTION 'quarantine totals missing ambiguous resource policies: %', v_count; END IF;
+
+  -- ambiguous subscription quarantine count: every otherwise-valid non-free
+  -- source without a provable fixed term is represented exactly once.
+  SELECT count(*) INTO v_count FROM subscriptions s
+  LEFT JOIN access_migration_quarantine q ON q.source_table = 'subscriptions'
+    AND q.source_key = s.id::text AND q.reason = 'ambiguous_legacy_subscription'
+  WHERE s.view_mode <> 'free'
+    AND lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+    AND lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
+    AND EXISTS (SELECT 1 FROM creators c WHERE c.creator_id = lower(s.creator_id)
+      AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$')
+    AND NOT (s.view_mode = 'monthly' AND s.amount > 0 AND s.expires_at IS NOT NULL
+      AND s.expires_at > s.subscribed_at)
+    AND q.id IS NULL;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'ambiguous subscription quarantine count mismatch: %', v_count; END IF;
+
+  -- invalid wallet quarantine count covers malformed subscription identities.
+  SELECT count(*) INTO v_count FROM subscriptions s
+  LEFT JOIN access_migration_quarantine q ON q.source_table = 'subscriptions'
+    AND q.source_key = s.id::text AND q.reason = 'invalid_wallet_identity'
+  WHERE (lower(s.creator_id) !~ '^0x[0-9a-f]{40}$'
+      OR lower(s.subscriber_address) !~ '^0x[0-9a-f]{40}$') AND q.id IS NULL;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'invalid wallet quarantine count mismatch: %', v_count; END IF;
+
+  SELECT count(*) INTO v_count FROM subscriptions s
+  LEFT JOIN access_migration_quarantine q ON q.source_table = 'subscriptions'
+    AND q.source_key = s.id::text AND q.reason = 'orphan_creator'
+  WHERE lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+    AND lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
+    AND NOT EXISTS (SELECT 1 FROM creators c WHERE c.creator_id = lower(s.creator_id)
+      AND c.creator_id = lower(c.creator_id) AND c.creator_id ~ '^0x[0-9a-f]{40}$')
+    AND q.id IS NULL;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'orphan creator quarantine count mismatch: %', v_count; END IF;
+
+  SELECT count(*) INTO v_count FROM (
+    SELECT 'streams' source_table, s.playback_id || ':' || md5(coalesce(p.wallet, '<null>')) source_key
+    FROM streams s CROSS JOIN LATERAL unnest(s.paid_users) p(wallet)
+    WHERE p.wallet IS NULL OR p.wallet !~ '^0x[0-9a-f]{40}$'
+    UNION ALL
+    SELECT 'videos', v.playback_id || ':' || md5(coalesce(p.wallet, '<null>'))
+    FROM videos v CROSS JOIN LATERAL unnest(v.paid_users) p(wallet)
+    WHERE p.wallet IS NULL OR p.wallet !~ '^0x[0-9a-f]{40}$'
+  ) invalid_paid
+  LEFT JOIN access_migration_quarantine q ON q.source_table = invalid_paid.source_table
+    AND q.source_key = invalid_paid.source_key AND q.reason = 'invalid_paid_user_wallet'
+  WHERE q.id IS NULL;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'invalid paid user wallet quarantine count mismatch: %', v_count; END IF;
 
   SELECT count(*) INTO v_quarantine FROM access_migration_quarantine WHERE status = 'unresolved';
   RAISE NOTICE 'quarantine totals: % unresolved', v_quarantine;
@@ -231,17 +419,25 @@ ${migrations.join("\n")}
 
 INSERT INTO creators (creator_id, username, display_name) VALUES
   ('0x00000000000000000000000000000000000000a1', 'access-owner-a', 'Access Owner A'),
-  ('0x00000000000000000000000000000000000000a2', 'access-owner-b', 'Access Owner B');
+  ('0x00000000000000000000000000000000000000a2', 'access-owner-b', 'Access Owner B'),
+  ('legacy-mock-owner', 'legacy-mock-owner', 'Legacy Mock Owner');
+DROP INDEX subscriptions_one_monthly_relationship_idx;
 INSERT INTO subscriptions (creator_id, subscriber_address, view_mode, amount, tx_hash, subscribed_at, expires_at) VALUES
   ('0x00000000000000000000000000000000000000a1', '0x00000000000000000000000000000000000000f1', 'free', 0, null, now() - interval '2 days', null),
   ('0x00000000000000000000000000000000000000a1', '0x00000000000000000000000000000000000000f1', 'free', 0, null, now() - interval '1 day', null),
-  ('0x00000000000000000000000000000000000000a1', '0x00000000000000000000000000000000000000f2', 'monthly', 9, '0xlegacyfixed', now() - interval '1 day', now() + interval '29 days'),
-  ('0x00000000000000000000000000000000000000a2', '0x00000000000000000000000000000000000000f3', 'monthly', 9, null, now() - interval '1 day', null);
+  ('0x00000000000000000000000000000000000000a1', 'not-a-wallet', 'free', 0, null, now(), null),
+  ('0x00000000000000000000000000000000000000ff', '0x00000000000000000000000000000000000000f8', 'free', 0, null, now(), null),
+  ('0x00000000000000000000000000000000000000a1', '0x00000000000000000000000000000000000000f2', 'monthly', 9, '0xsharedlegacyhash', now() - interval '2 days', now() + interval '28 days'),
+  ('0x00000000000000000000000000000000000000a1', '0x00000000000000000000000000000000000000f2', 'monthly', 9, '0xnewerlegacyhash', now() - interval '1 day', now() + interval '59 days'),
+  ('0x00000000000000000000000000000000000000a1', '0x00000000000000000000000000000000000000f5', 'monthly', 9, '0xnewerlegacyhash', now() - interval '1 day', now() + interval '29 days'),
+  ('0x00000000000000000000000000000000000000a2', '0x00000000000000000000000000000000000000f3', 'monthly', 9, null, now() - interval '1 day', null),
+  ('legacy-mock-owner', '0x00000000000000000000000000000000000000f7', 'monthly', 9, null, now(), now() + interval '30 days');
 INSERT INTO streams (playback_id, creator_id, title, view_mode, amount, one_time_price_usdc_units, paid_users, record) VALUES
   ('access-public-live', '0x00000000000000000000000000000000000000a1', 'Public live', 'free', 0, 1, '{}', false),
   ('access-ticket-live', '0x00000000000000000000000000000000000000a1', 'Ticket live', 'one-time', 2, 2000000, array['0x00000000000000000000000000000000000000f4'], true),
   ('access-member-live', '0x00000000000000000000000000000000000000a1', 'Member live', 'monthly', 9, 1, '{}', true),
-  ('access-ambiguous-live', '0x00000000000000000000000000000000000000a2', 'Ambiguous live', 'monthly', 9, 1, '{}', false);
+  ('access-ambiguous-live', '0x00000000000000000000000000000000000000a2', 'Ambiguous live', 'monthly', 9, 1, '{}', false),
+  ('access-invalid-owner-live', 'legacy-mock-owner', 'Invalid owner live', 'free', 0, 1, array['0x00000000000000000000000000000000000000f4'], false);
 INSERT INTO videos (playback_id, creator_id, title, view_mode, amount, one_time_price_usdc_units, paid_users) VALUES
   ('access-ticket-vod', '0x00000000000000000000000000000000000000a1', 'Ticket VOD', 'one-time', 3, 3000000,
     array['0x00000000000000000000000000000000000000f4', '0x00000000000000000000000000000000000000F4', '']);
@@ -249,10 +445,19 @@ INSERT INTO videos (playback_id, creator_id, title, view_mode, amount, one_time_
 ${accessMigration}
 ${accessMigration}
 ${invariantSql}
+UPDATE access_feature_state SET phase = 'new_reads' WHERE feature_key = 'unified_access';
+${invariantSql}
+UPDATE access_feature_state SET phase = 'legacy_rollback_closed' WHERE feature_key = 'unified_access';
+${invariantSql}
+UPDATE access_feature_state SET phase = 'compare' WHERE feature_key = 'unified_access';
 
 DO $fixture_assertions$
 DECLARE v_count bigint;
 BEGIN
+  -- fixture phase remains compare after proving every allowed live phase above.
+  IF (SELECT phase FROM access_feature_state WHERE feature_key = 'unified_access') <> 'compare' THEN
+    RAISE EXCEPTION 'fixture phase must return to compare';
+  END IF;
   SELECT count(*) INTO v_count FROM channel_follows
     WHERE creator_id = '0x00000000000000000000000000000000000000a1'
       AND follower_address = '0x00000000000000000000000000000000000000f1';
@@ -260,13 +465,29 @@ BEGIN
 
   SELECT count(*) INTO v_count FROM channel_access_grants
     WHERE creator_id = '0x00000000000000000000000000000000000000a1'
-      AND member_address = '0x00000000000000000000000000000000000000f2'
       AND grant_kind = 'fixed_term';
-  IF v_count <> 1 THEN RAISE EXCEPTION 'provable paid legacy grant mismatch: %', v_count; END IF;
+  IF v_count <> 2 THEN RAISE EXCEPTION 'provable paid legacy grant mismatch: %', v_count; END IF;
+  IF (SELECT count(distinct source_payment_id) FROM channel_access_grants WHERE legacy_tx_hash = '0xnewerlegacyhash') <> 2 THEN
+    RAISE EXCEPTION 'source payment collision fixture collapsed a valid grant';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM access_migration_quarantine WHERE reason = 'superseded_legacy_channel_grant') THEN
+    RAISE EXCEPTION 'superseded legacy grant fixture was not quarantined';
+  END IF;
+  IF (SELECT count(*) FROM channel_follows WHERE follower_address = 'not-a-wallet') <> 0
+    OR NOT EXISTS (SELECT 1 FROM access_migration_quarantine WHERE reason = 'invalid_wallet_identity' AND source_table = 'subscriptions') THEN
+    RAISE EXCEPTION 'invalid subscription wallet fixture was not deny-safe';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM access_migration_quarantine WHERE reason = 'orphan_creator' AND source_table = 'subscriptions') THEN
+    RAISE EXCEPTION 'orphan subscription fixture was not quarantined';
+  END IF;
 
   SELECT count(*) INTO v_count FROM content_access_policies
     WHERE resource_id like 'access-%';
   IF v_count <> 5 THEN RAISE EXCEPTION 'resource policy count mismatch: %', v_count; END IF;
+  IF EXISTS (SELECT 1 FROM content_access_policies WHERE resource_id = 'access-invalid-owner-live')
+    OR NOT EXISTS (SELECT 1 FROM access_migration_quarantine WHERE source_key = 'access-invalid-owner-live' AND reason = 'invalid_wallet_identity') THEN
+    RAISE EXCEPTION 'invalid resource creator fixture was not deny-safe';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM content_access_policies WHERE resource_id = 'access-member-live' AND policy = 'members_only' AND resolution_state = 'active') THEN
     RAISE EXCEPTION 'provable membership resource was not mapped';
   END IF;
@@ -277,12 +498,47 @@ BEGIN
   SELECT count(*) INTO v_count FROM content_entitlements
     WHERE resource_id in ('access-ticket-live', 'access-ticket-vod');
   IF v_count <> 2 THEN RAISE EXCEPTION 'exact paid_users entitlement count mismatch: %', v_count; END IF;
+  IF EXISTS (SELECT 1 FROM content_entitlements WHERE buyer_address = '0x00000000000000000000000000000000000000F4') THEN
+    RAISE EXCEPTION 'noncanonical paid_users entry became an entitlement';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM access_migration_quarantine WHERE reason = 'ambiguous_resource_policy' AND source_key = 'access-ambiguous-live') THEN
     RAISE EXCEPTION 'ambiguous resource policy quarantine missing';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM access_migration_quarantine WHERE reason = 'invalid_paid_user_wallet' AND source_table = 'videos') THEN
     RAISE EXCEPTION 'invalid paid user quarantine missing';
   END IF;
+  BEGIN
+    INSERT INTO channel_follows (creator_id, follower_address)
+    VALUES ('0x00000000000000000000000000000000000000a1', 'not-a-wallet');
+    RAISE EXCEPTION 'invalid wallet constraint unexpectedly accepted a row';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO content_access_policies (
+      creator_id, resource_kind, resource_id, policy, offer_revision, is_current, resolution_state
+    ) VALUES (
+      '0x00000000000000000000000000000000000000a1',
+      'vod', 'access-ticket-vod', 'public', 2, true, 'active'
+    );
+    RAISE EXCEPTION 'second current policy revision unexpectedly succeeded';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE content_access_policies SET policy = 'public' WHERE resource_id = 'access-ticket-vod';
+    RAISE EXCEPTION 'immutable policy revision update unexpectedly succeeded';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'content access policy revisions are immutable' THEN RAISE; END IF;
+  END;
+  BEGIN
+    INSERT INTO content_entitlements (
+      buyer_address, creator_id, resource_kind, resource_id, source_offer_revision, source_payment_id, settled_at
+    ) VALUES (
+      '0x00000000000000000000000000000000000000f9',
+      '0x00000000000000000000000000000000000000a1', 'vod', 'missing-policy', 1, 'missing-policy-payment', now()
+    );
+    RAISE EXCEPTION 'entitlement without exact policy unexpectedly succeeded';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
 END
 $fixture_assertions$;
 ROLLBACK;
