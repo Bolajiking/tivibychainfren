@@ -81,6 +81,13 @@ const EXPECTATIONS = [
   ["0028", "column", "payment_intents", "superseded_at", "safe unsent quote supersession"],
   ["0029", "rpc", "payment_operation_subject_version", null, "exact operation-to-subject binding"],
   ["0030", "rpc", "payment_reservation_integrity_version", null, "legacy payment reservation lockdown"],
+  ["0031", "table", "channel_follows", null, "free follower relationships"],
+  ["0031", "table", "channel_access_plans", null, "immutable channel plan revisions"],
+  ["0031", "table", "channel_access_grants", null, "channel-scoped paid access"],
+  ["0031", "table", "content_access_policies", null, "explicit stream and VOD policies"],
+  ["0031", "table", "content_entitlements", null, "resource-scoped purchased access"],
+  ["0031", "table", "access_migration_quarantine", null, "deny-safe legacy migration review"],
+  ["0031", "table", "access_feature_state", null, "bounded resolver rollout phase"],
 ];
 
 const LEGACY_PAYMENT_RESERVATIONS = [
