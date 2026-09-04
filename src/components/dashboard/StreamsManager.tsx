@@ -16,7 +16,7 @@ import type { Stream, ViewMode } from "@/lib/types";
 const MODES: { id: ViewMode; label: string; sub: string }[] = [
   { id: "free", label: "Free", sub: "Anyone can watch" },
   { id: "one-time", label: "Pay-per-view", sub: "One-time unlock" },
-  { id: "monthly", label: "Subscribers", sub: "Monthly members" },
+  { id: "monthly", label: "Members", sub: "Paid channel access" },
 ];
 
 export function StreamsManager() {

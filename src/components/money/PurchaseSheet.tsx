@@ -42,7 +42,6 @@ export function PurchaseSheet({
 }) {
   const { phase, isBusy, run, retrySettlement, hasPendingSettlement, reset, error } = usePaymentFlow();
   const { user, requireAuth } = useAuthIntent("viewer");
-  const subscribed = useSession((s) => (product ? s.isSubscribed(product.creatorId) : false));
   const [fundOpen, setFundOpen] = useState(false);
   const [receipt, setReceipt] = useState<{ ref: string; outcome: string } | null>(null);
   // Kept only while this sheet is open. Delivery PII is never put in the
@@ -53,8 +52,7 @@ export function PurchaseSheet({
 
   const insufficient = error === "insufficient_balance";
   const soldOut = product ? !canFeatureProduct(product) : true;
-  const subsOnly = product ? Boolean(product.subsOnly && !subscribed) : false;
-  const unavailable = soldOut || subsOnly;
+  const unavailable = soldOut;
   const seller = creatorName ?? "the creator";
 
   if (!product) return null;
@@ -195,12 +193,10 @@ export function PurchaseSheet({
             {unavailable ? (
               <>
                 <div className="mt-4 rounded-[14px] border border-white/10 bg-white/[0.04] p-3.5 text-[12px] leading-relaxed text-muted">
-                  {soldOut
-                    ? "This one's sold out. Follow the channel and you'll hear when it's restocked."
-                    : "This drop is for subscribers. Subscribe to the channel to buy it."}
+                  This one's sold out. Follow the channel and you'll hear when it's restocked.
                 </div>
                 <Button size="lg" className="mt-3.5 w-full" disabled>
-                  {soldOut ? "Sold out" : "Subscribers only"}
+                  Sold out
                 </Button>
               </>
             ) : (

@@ -441,6 +441,7 @@ function formatElapsed(seconds: number): string {
 function mockPayload(creator: CreatorProfilePayload["creator"]): CreatorProfilePayload {
   return {
     creator,
+    audience: { followerCount: creator.subscriberCount, activeMemberCount: 0 },
     stream: {
       playbackId: `live-${creator.username}`,
       creatorId: creator.creatorId,

@@ -334,6 +334,124 @@ insert into access_feature_state (feature_key, phase)
 values ('unified_access', 'compare')
 on conflict (feature_key) do nothing;
 
+-- One transaction owns both the canonical free relationship and its temporary
+-- rollback mirror. The mirror is deliberately view_mode=free, which the
+-- patched legacy playback reader rejects, so following can never grant access.
+create or replace function follow_channel(p_creator_id text, p_follower_address text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_creator_id text := lower(trim(p_creator_id));
+  v_follower_address text := lower(trim(p_follower_address));
+  v_phase text;
+  v_inserted boolean := false;
+  v_follower_count bigint;
+begin
+  if v_creator_id !~ '^0x[0-9a-f]{40}$'
+     or v_follower_address !~ '^0x[0-9a-f]{40}$' then
+    raise exception 'invalid follow identity';
+  end if;
+  if v_creator_id = v_follower_address then
+    raise exception 'a creator cannot follow their own channel';
+  end if;
+  if not exists (select 1 from creators where creator_id = v_creator_id) then
+    raise exception 'channel not found';
+  end if;
+
+  select phase into strict v_phase
+  from access_feature_state
+  where feature_key = 'unified_access'
+  for share;
+
+  -- Serialize a creator/follower pair so an existing canonical row cannot let
+  -- concurrent compatibility writes create duplicate legacy mirrors.
+  perform pg_advisory_xact_lock(hashtextextended('follow:' || v_creator_id || ':' || v_follower_address, 0));
+
+  insert into channel_follows (creator_id, follower_address)
+  values (v_creator_id, v_follower_address)
+  on conflict (creator_id, follower_address) do nothing;
+  v_inserted := found;
+
+  if v_phase <> 'legacy_rollback_closed' and not exists (
+    select 1 from subscriptions s
+    where lower(s.creator_id) = v_creator_id
+      and lower(s.subscriber_address) = v_follower_address
+      and s.view_mode = 'free'
+  ) then
+    insert into subscriptions (
+      creator_id, subscriber_address, view_mode, amount, expires_at
+    ) values (
+      v_creator_id, v_follower_address, 'free', 0, null
+    );
+  end if;
+
+  select count(*) into v_follower_count
+  from channel_follows
+  where creator_id = v_creator_id;
+
+  return jsonb_build_object(
+    'following', true,
+    'inserted', v_inserted,
+    'follower_count', v_follower_count
+  );
+end;
+$$;
+revoke all on function follow_channel(text, text) from public, anon, authenticated;
+grant execute on function follow_channel(text, text) to service_role;
+
+-- Server-side aggregation prevents PostgREST row limits from truncating
+-- public follower rankings or creator member totals.
+create or replace function get_channel_audience_counts(p_creator_ids text[] default null)
+returns table (creator_id text, follower_count bigint, active_member_count bigint)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select c.creator_id,
+    (select count(*) from channel_follows f where f.creator_id = c.creator_id) as follower_count,
+    (select count(distinct g.member_address)
+      from channel_access_grants g
+      where g.creator_id = c.creator_id
+        and g.starts_at <= now()
+        and (
+          (g.status = 'active' and (
+            (g.grant_kind = 'permanent' and g.expires_at is null)
+            or (g.grant_kind in ('fixed_term', 'recurring_term') and g.expires_at > now())
+          ))
+          or (g.status = 'grace' and g.grant_kind = 'recurring_term' and g.expires_at > now())
+        )
+    ) as active_member_count
+  from creators c
+  where p_creator_ids is null or c.creator_id = any(p_creator_ids);
+$$;
+revoke all on function get_channel_audience_counts(text[]) from public, anon, authenticated;
+grant execute on function get_channel_audience_counts(text[]) to service_role;
+
+create or replace function get_followed_channel_summaries(p_follower_address text)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'creatorId', c.creator_id,
+    'username', c.username,
+    'displayName', c.display_name,
+    'avatarColor', c.avatar_color,
+    'avatarUrl', c.avatar_url
+  ) order by f.created_at desc), '[]'::jsonb)
+  from channel_follows f
+  join creators c on c.creator_id = f.creator_id
+  where f.follower_address = lower(trim(p_follower_address));
+$$;
+revoke all on function get_followed_channel_summaries(text) from public, anon, authenticated;
+grant execute on function get_followed_channel_summaries(text) to service_role;
+
 -- Free legacy subscriptions are relationships only. Canonicalizable EVM pairs
 -- with an existing canonical creator map exactly once; malformed and orphaned
 -- source rows remain available to the legacy reader and are quarantined below.

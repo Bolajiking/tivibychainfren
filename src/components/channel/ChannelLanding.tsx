@@ -56,7 +56,7 @@ export function ChannelLanding({
   const searchParams = useSearchParams();
   const autoInstall = searchParams.get("install") === "1";
   const { user, requireAuth } = useAuthIntent("viewer");
-  const { isSubscribed, subscribe, openWallet } = useSession();
+  const { isFollowing, follow, openWallet } = useSession();
   const hydrated = useHydrated();
 
   const [tipOpen, setTipOpen] = useState(false);
@@ -80,8 +80,7 @@ export function ChannelLanding({
 
   const wallets = hydrated ? user?.walletAddresses ?? [] : [];
   const isOwner = matchesAny(wallets, creator.creatorId);
-  const subscribed = hydrated && isSubscribed(creator.creatorId);
-  const gated = !!currentStream && currentStream.viewMode !== "free";
+  const following = hydrated && isFollowing(creator.creatorId);
   const surfaces = variantSurfaces(creator.themeVariant);
 
   const latestVideo = videos[0];
@@ -98,16 +97,16 @@ export function ChannelLanding({
 
   function onFollow() {
     if (!requireAuth({ role: "viewer", reason: "follow", subject: creator.displayName })) return;
-    if (subscribed) return;
-    // A paid channel routes follow through the gate; a free one is one tap.
-    if (gated) return setGateOpen(true);
-    subscribe(creator.creatorId, channelSummary);
-    setFollowerCount((n) => n + 1); // optimistic
-    toast.success(`You follow ${creator.displayName}`);
-    // Persist so the count is real everywhere, then reconcile the display.
+    if (following) return;
     const wallet = useSession.getState().user?.walletAddress;
     void followCreator(creator.username, wallet).then((count) => {
-      if (typeof count === "number") setFollowerCount(count);
+      if (typeof count !== "number") {
+        toast.error("Couldn't save that follow. Try again.");
+        return;
+      }
+      follow(creator.creatorId, channelSummary);
+      setFollowerCount(count);
+      toast.success(`You follow ${creator.displayName}`);
     });
   }
 
@@ -285,12 +284,12 @@ export function ChannelLanding({
           <>
             <div className="mt-4 flex gap-2">
               <Button
-                variant={subscribed ? "secondary" : "accent"}
+                variant={following ? "secondary" : "accent"}
                 size="pill"
                 className="flex-1"
                 onClick={onFollow}
               >
-                {subscribed ? "Following" : "Follow"}
+                {following ? "Following" : "Follow"}
               </Button>
               <Button
                 variant="secondary"
@@ -402,7 +401,7 @@ export function ChannelLanding({
           <CaptureModule
             className="mt-7"
             creatorName={creator.displayName}
-            subscribed={subscribed}
+            subscribed={following}
             onFollow={onFollow}
             onDismiss={() => setCaptureDismissed(true)}
           />
@@ -449,14 +448,14 @@ export function ChannelLanding({
         avatarSeed={creator.avatarColor}
         resource={currentStream ? { kind: "stream", playbackId: currentStream.playbackId } : undefined}
         onSent={(amount, message) => setAlert({ amount, message })}
-        onFollow={subscribed ? undefined : onFollow}
+        onFollow={following ? undefined : onFollow}
       />
       <PurchaseSheet
         product={buy}
         open={!!buy}
         onOpenChange={(open) => !open && setBuy(null)}
         creatorName={creator.displayName}
-        onFollow={subscribed || isOwner ? undefined : onFollow}
+        onFollow={following || isOwner ? undefined : onFollow}
       />
       <UnlockGate
         open={gateOpen}
@@ -472,7 +471,6 @@ export function ChannelLanding({
         }}
         resource={currentStream ? { kind: "stream", playbackId: currentStream.playbackId } : undefined}
         onUnlocked={(door) => {
-          if (door === "monthly") subscribe(creator.creatorId, channelSummary);
           toast.success(door === "monthly" ? "You're in" : "Unlocked");
         }}
       />

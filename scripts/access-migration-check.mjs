@@ -649,7 +649,10 @@ ${invariantSql}
 UPDATE access_feature_state SET phase = 'compare' WHERE feature_key = 'unified_access';
 
 DO $fixture_assertions$
-DECLARE v_count bigint;
+DECLARE
+  v_count bigint;
+  v_follower_count bigint;
+  v_member_count bigint;
 BEGIN
   -- fixture phase remains compare after proving every allowed live phase above.
   IF (SELECT phase FROM access_feature_state WHERE feature_key = 'unified_access') <> 'compare' THEN
@@ -659,6 +662,58 @@ BEGIN
     WHERE creator_id = '0x00000000000000000000000000000000000000a1'
       AND follower_address = '0x00000000000000000000000000000000000000f1';
   IF v_count <> 1 THEN RAISE EXCEPTION 'follow source count fixture mismatch: %', v_count; END IF;
+  PERFORM follow_channel(
+    '0x00000000000000000000000000000000000000a1',
+    '0x00000000000000000000000000000000000000f6'
+  );
+  PERFORM follow_channel(
+    '0x00000000000000000000000000000000000000a1',
+    '0x00000000000000000000000000000000000000f6'
+  );
+  IF (SELECT count(*) FROM channel_follows
+      WHERE creator_id = '0x00000000000000000000000000000000000000a1'
+        AND follower_address = '0x00000000000000000000000000000000000000f6') <> 1
+    OR (SELECT count(*) FROM subscriptions s
+      WHERE lower(s.creator_id) = '0x00000000000000000000000000000000000000a1'
+        AND lower(s.subscriber_address) = '0x00000000000000000000000000000000000000f6'
+        AND s.view_mode = 'free') <> 1
+    OR EXISTS (SELECT 1 FROM channel_access_grants
+      WHERE member_address = '0x00000000000000000000000000000000000000f6') THEN
+    RAISE EXCEPTION 'follow transaction rollback mirror was not idempotent and access-ineligible';
+  END IF;
+  UPDATE access_feature_state SET phase = 'legacy_rollback_closed'
+    WHERE feature_key = 'unified_access';
+  PERFORM follow_channel(
+    '0x00000000000000000000000000000000000000a1',
+    '0x00000000000000000000000000000000000000f7'
+  );
+  IF NOT EXISTS (SELECT 1 FROM channel_follows
+      WHERE follower_address = '0x00000000000000000000000000000000000000f7')
+    OR EXISTS (SELECT 1 FROM subscriptions s
+      WHERE lower(s.creator_id) = '0x00000000000000000000000000000000000000a1'
+        AND lower(s.subscriber_address) = '0x00000000000000000000000000000000000000f7'
+        AND s.view_mode = 'free') THEN
+    RAISE EXCEPTION 'follow transaction wrote a mirror after rollback closed';
+  END IF;
+  UPDATE access_feature_state SET phase = 'compare'
+    WHERE feature_key = 'unified_access';
+  SELECT follower_count, active_member_count
+    INTO v_follower_count, v_member_count
+  FROM get_channel_audience_counts(array['0x00000000000000000000000000000000000000a1']);
+  IF v_follower_count <> (SELECT count(*) FROM channel_follows
+      WHERE creator_id = '0x00000000000000000000000000000000000000a1')
+    OR v_member_count <> (SELECT count(distinct member_address) FROM channel_access_grants
+      WHERE creator_id = '0x00000000000000000000000000000000000000a1'
+        AND starts_at <= now()
+        AND ((status = 'active' AND ((grant_kind = 'permanent' AND expires_at IS NULL)
+          OR (grant_kind in ('fixed_term', 'recurring_term') AND expires_at > now())))
+          OR (status = 'grace' AND grant_kind = 'recurring_term' AND expires_at > now()))) THEN
+    RAISE EXCEPTION 'database-side audience aggregation mismatch';
+  END IF;
+  IF jsonb_array_length(get_followed_channel_summaries(
+      '0x00000000000000000000000000000000000000f6')) <> 1 THEN
+    RAISE EXCEPTION 'canonical follow hydration projection mismatch';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM access_migration_quarantine q
     JOIN subscriptions s ON q.source_table = 'subscriptions' AND q.source_key = s.id::text

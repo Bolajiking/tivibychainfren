@@ -80,7 +80,7 @@ function recoveryTransactionLabel(moment: "unlock" | "subscribe" | "tip" | "buy"
   switch (moment) {
     case "buy": return productName ?? "Purchase";
     case "tip": return recipientName ? `Tip to ${recipientName}` : "Tip sent";
-    case "subscribe": return recipientName ? `Subscribed to ${recipientName}` : "Subscription";
+    case "subscribe": return recipientName ? `Membership with ${recipientName}` : "Membership";
     case "unlock": return "Unlocked content";
     default: return "Payment";
   }

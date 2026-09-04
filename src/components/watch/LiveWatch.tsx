@@ -54,7 +54,7 @@ export function LiveWatch({
 }) {
   const router = useRouter();
   const { requireAuth } = useAuthIntent();
-  const { user, isSubscribed, isUnlocked, subscribe } = useSession();
+  const { user, isFollowing, follow, isUnlocked } = useSession();
   const [liveStream, setLiveStream] = useState<Stream>(stream);
   const [messages, setMessages] = useState<ChatMessage[]>(initialChat);
   const [featuredItems, setFeaturedItems] = useState<FeaturedProductWithProduct[]>(featured);
@@ -66,11 +66,11 @@ export function LiveWatch({
 
   const wallets = user?.walletAddresses ?? [];
   const isOwner = matchesAny(wallets, creator.creatorId);
-  const subscribed = isSubscribed(creator.creatorId);
+  const following = isFollowing(creator.creatorId);
   const unlocked = isUnlocked(`stream_access_${liveStream.playbackId}`) || isUnlocked(`creator_access_${creator.creatorId}`);
   const gated = liveStream.viewMode !== "free";
   // The owner is never gated out of their own stream.
-  const locked = !isOwner && gated && !subscribed && !unlocked && !hasAccess({ resource: liveStream, wallets });
+  const locked = !isOwner && gated && !unlocked && !hasAccess({ resource: liveStream, wallets });
   // Ended while watching (started active, now idle) — a calm close for the fan.
   const ended = !liveStream.isActive && !isOwner;
   const availableFeaturedItems = featuredItems.filter((item) => canFeatureProduct(item.product));
@@ -160,15 +160,21 @@ export function LiveWatch({
 
   /** F3 — post-tip capture. The creator, not the platform, owns the fan. */
   function onFollow() {
-    subscribe(creator.creatorId, {
-      creatorId: creator.creatorId,
-      username: creator.username,
-      displayName: creator.displayName,
-      avatarColor: creator.avatarColor,
-      avatarUrl: creator.avatarUrl,
+    if (!requireAuth({ role: "viewer", reason: "follow", subject: creator.displayName })) return;
+    void followCreator(creator.username, useSession.getState().user?.walletAddress).then((count) => {
+      if (typeof count !== "number") {
+        toast.error("Couldn't save that follow. Try again.");
+        return;
+      }
+      follow(creator.creatorId, {
+        creatorId: creator.creatorId,
+        username: creator.username,
+        displayName: creator.displayName,
+        avatarColor: creator.avatarColor,
+        avatarUrl: creator.avatarUrl,
+      });
+      toast.success(`You follow ${creator.displayName}`);
     });
-    toast.success(`You follow ${creator.displayName}`);
-    void followCreator(creator.username, useSession.getState().user?.walletAddress);
   }
 
   function onTipSent(amount: number, message: string) {
@@ -453,17 +459,6 @@ export function LiveWatch({
           monthly: [`creator_access_${creator.creatorId}`],
         }}
         resource={{ kind: "stream", playbackId: liveStream.playbackId }}
-        onUnlocked={(door) => {
-          if (door === "monthly") {
-            subscribe(creator.creatorId, {
-              creatorId: creator.creatorId,
-              username: creator.username,
-              displayName: creator.displayName,
-              avatarColor: creator.avatarColor,
-              avatarUrl: creator.avatarUrl,
-            });
-          }
-        }}
       />
       {/* Funding is owned by whichever money surface needs it — the tip sheet,
           the purchase sheet, the gate. One top-up path per intent, never two. */}
@@ -472,7 +467,7 @@ export function LiveWatch({
         open={!!buy}
         onOpenChange={(v) => !v && setBuy(null)}
         creatorName={creator.displayName}
-        onFollow={subscribed ? undefined : onFollow}
+        onFollow={following ? undefined : onFollow}
       />
       {/* The one money surface — system tokens, outside the creator theme. */}
       <TipSheet
@@ -483,7 +478,7 @@ export function LiveWatch({
         presets={liveStream.donationPresets}
         resource={{ kind: "stream", playbackId: liveStream.playbackId }}
         onSent={onTipSent}
-        onFollow={subscribed ? undefined : onFollow}
+        onFollow={following ? undefined : onFollow}
       />
     </CreatorTheme>
   );

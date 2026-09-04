@@ -60,11 +60,6 @@ export function ProductCard({ product, onClick }: { product: Product; onClick?: 
     <button onClick={onClick} className="group tap block w-full text-left">
       <div className="img-outline relative aspect-square overflow-hidden rounded-[14px] border border-white/[0.06] bg-surface-2">
         <Thumb seed={product.imageColor} src={product.imageUrl} />
-        {product.subsOnly && (
-          <span className="absolute left-2.5 top-2.5 rounded-full border border-beam/45 bg-beam/[0.12] px-2.5 py-1 text-[9px] font-semibold tracking-[0.12em] text-beam-soft">
-            SUBSCRIBERS
-          </span>
-        )}
         {product.status === "sold_out" && (
           <span className="absolute inset-0 grid place-items-center bg-black/60 text-[10px] font-semibold tracking-[0.12em] text-ink-soft">
             SOLD OUT

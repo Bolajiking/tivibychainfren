@@ -359,7 +359,7 @@ function paymentErrorMessage(code: string): string {
     case "payment_recovery_required":
       return "Payment received. The offer changed before confirmation, so your receipt is queued for a refund or manual resolution.";
     case "subscription_required":
-      return "Subscribe to this channel before buying this drop.";
+      return "Become a member of this channel before buying this drop.";
     case "server_unconfigured":
       return "Payments are not configured for this environment.";
     case "write_failed":
@@ -380,7 +380,7 @@ function txLabel(moment: MoneyMoment, productName?: string, name?: string): stri
   switch (moment) {
     case "buy": return productName ?? "Purchase";
     case "tip": return name ? `Tip to ${name}` : "Tip sent";
-    case "subscribe": return name ? `Subscribed to ${name}` : "Subscription";
+    case "subscribe": return name ? `Membership with ${name}` : "Membership";
     case "unlock": return "Unlocked content";
     default: return "Payment";
   }

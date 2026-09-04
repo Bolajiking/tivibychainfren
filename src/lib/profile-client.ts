@@ -1,6 +1,7 @@
 import { getAccessToken } from "@/lib/auth/privy-bridge";
 import { getSupabase } from "@/lib/db/client";
 import type { CreatorProfilePayload } from "@/lib/types";
+import type { ChannelSummary } from "@/lib/store/session";
 
 export async function getMyCreatorProfile(walletAddress?: string): Promise<CreatorProfilePayload | null> {
   const response = await profileRequest("GET", undefined, walletAddress);
@@ -54,8 +55,8 @@ export async function uploadChannelArt(
 
 /**
  * Persist a free follow to the database and return the creator's updated
- * follower count. Best-effort: the caller keeps its optimistic local state and
- * ignores a null (network hiccup, mock mode) — the count reconciles on reload.
+ * follower count. A null means the server did not confirm the relationship, so
+ * callers must not change local follow state.
  */
 export async function followCreator(username: string, walletAddress?: string): Promise<number | null> {
   const token = await getAccessToken();
@@ -70,8 +71,22 @@ export async function followCreator(username: string, walletAddress?: string): P
       body: JSON.stringify({ walletAddress }),
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok || data?.ok === false) return null;
-    return typeof data?.subscriberCount === "number" ? data.subscriberCount : null;
+    if (!res.ok || data?.ok !== true || data?.following !== true) return null;
+    return typeof data?.followerCount === "number" ? data.followerCount : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getFollowedChannels(walletAddress?: string): Promise<ChannelSummary[] | null> {
+  const token = await getAccessToken();
+  const headers = new Headers();
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  if (walletAddress) headers.set("x-tvinbio-wallet", walletAddress.toLowerCase());
+  try {
+    const response = await fetch("/api/follows", { headers, cache: "no-store" });
+    const data = await response.json().catch(() => null);
+    return response.ok && data?.ok && Array.isArray(data.followedChannels) ? data.followedChannels : null;
   } catch {
     return null;
   }

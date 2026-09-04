@@ -61,6 +61,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       creator: parsed.value,
+      audience: { followerCount: 0, activeMemberCount: 0 },
       stream: mockStream(parsed.value),
       videos: [],
       products: [],
@@ -141,7 +142,7 @@ async function loadCreatorPayload(
   const stream = selectCanonicalStreamRow(streams.data ?? []);
   const streamPlaybackId = typeof stream?.playback_id === "string" ? stream.playback_id : "";
 
-  const [videos, products, featuredProducts, notifications, orders, subscriptions] = await Promise.all([
+  const [videos, products, featuredProducts, notifications, orders, audienceCounts] = await Promise.all([
     db.from("videos").select("*").eq("creator_id", creatorId).eq("disabled", false).order("published_at", { ascending: false }).limit(100),
     db.from("products").select(PUBLIC_PRODUCT_COLUMNS).eq("creator_id", creatorId).neq("status", "archived").order("created_at"),
     streamPlaybackId
@@ -151,19 +152,17 @@ async function loadCreatorPayload(
     // The dashboard only needs a creator-safe receipt. Buyer identity and
     // delivery information never enter browser state through this payload.
     db.from("orders").select("id,product_id,amount,tx_hash,status,product_snapshot,fulfillment_status,created_at,fulfilled_at,cancelled_at").eq("seller_address", creatorId).order("created_at", { ascending: false }).limit(100),
-    db.from("subscriptions").select("subscriber_address,expires_at").eq("creator_id", creatorId).limit(1000),
+    db.rpc("get_channel_audience_counts", { p_creator_ids: [creatorId] }),
   ]);
   const creatorProfile = rowToCreator(creator.data);
-  const activeSubscribers = new Set(
-    (subscriptions.data ?? [])
-      .filter((s) => !s.expires_at || new Date(String(s.expires_at)).getTime() > Date.now())
-      .map((s) => String(s.subscriber_address ?? "").toLowerCase())
-      .filter(Boolean),
-  );
+  const audienceRow = Array.isArray(audienceCounts.data) ? audienceCounts.data[0] : null;
+  const followerCount = audienceCounts.error ? creatorProfile.subscriberCount : Number(audienceRow?.follower_count ?? 0);
+  const activeMemberCount = audienceCounts.error ? 0 : Number(audienceRow?.active_member_count ?? 0);
 
   const featuredRows = (featuredProducts.data ?? []) as unknown as FeaturedProductJoinRow[];
   return {
-    creator: { ...creatorProfile, subscriberCount: Math.max(creatorProfile.subscriberCount, activeSubscribers.size) },
+    creator: { ...creatorProfile, subscriberCount: followerCount },
+    audience: { followerCount, activeMemberCount },
     stream: stream ? rowToStream(stream) : null,
     videos: (videos.data ?? []).map(rowToVideo),
     products: (products.data ?? []).map(rowToProduct),

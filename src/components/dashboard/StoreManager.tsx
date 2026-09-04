@@ -11,7 +11,7 @@ import { createCreatorProduct, updateCreatorProduct, updateCreatorProductStatus,
 import { MOCK_MODE } from "@/lib/config";
 import type { Creator, FulfilmentKind, Product, Stream, Video } from "@/lib/types";
 
-const BLANK = { name: "", description: "", price: "", inventory: "50", fulfillmentKind: "physical" as FulfilmentKind, subsOnly: false, allowRepeatPurchase: false, resourceKind: "stream" as "stream" | "video", resourcePlaybackId: "" };
+const BLANK = { name: "", description: "", price: "", inventory: "50", fulfillmentKind: "physical" as FulfilmentKind, allowRepeatPurchase: false, resourceKind: "stream" as "stream" | "video", resourcePlaybackId: "" };
 
 export function StoreManager({ initial, creator, stream, videos }: { initial: Product[]; creator: Creator; stream: Stream | null; videos: Video[] }) {
   const [items, setItems] = useState(initial);
@@ -38,7 +38,7 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
 
   function openEdit(p: Product) {
     setEditing(p);
-    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: p.inventory === null ? "" : String(p.inventory), fulfillmentKind: p.fulfillmentKind ?? (p.productType === "physical" || p.productType === "merch" ? "physical" : "digital"), subsOnly: !!p.subsOnly, allowRepeatPurchase: !!p.allowRepeatPurchase, resourceKind: "stream", resourcePlaybackId: "" });
+    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: p.inventory === null ? "" : String(p.inventory), fulfillmentKind: p.fulfillmentKind ?? (p.productType === "physical" || p.productType === "merch" ? "physical" : "digital"), allowRepeatPurchase: !!p.allowRepeatPurchase, resourceKind: "stream", resourcePlaybackId: "" });
     setImageUrl(p.imageUrl ?? null);
     setImagePreview(p.imageUrl ?? null);
     setOpen(true);
@@ -73,14 +73,14 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
       if (editing) {
         const updated = await updateCreatorProduct(
           editing.id,
-          { name: form.name, description: form.description, price: form.price, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", productType, subsOnly: form.subsOnly, imageUrl, ...commerceFields },
+          { name: form.name, description: form.description, price: form.price, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", productType, subsOnly: false, imageUrl, ...commerceFields },
           creator.creatorId,
         );
         setItems((cur) => cur.map((it) => (it.id === editing.id ? updated : it)));
         toast.success(`${updated.name} updated`);
       } else {
         const product = await createCreatorProduct(
-          { playbackId: stream!.playbackId, name: form.name, description: form.description, price: form.price, productType, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", subsOnly: form.subsOnly, imageUrl, ...commerceFields },
+          { playbackId: stream!.playbackId, name: form.name, description: form.description, price: form.price, productType, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", subsOnly: false, imageUrl, ...commerceFields },
           creator.creatorId,
         );
         setItems((cur) => [product, ...cur]);
@@ -134,7 +134,6 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
                 <span className="receipt text-white">${p.price}</span>
                 <span>· {p.inventory === null ? "Unlimited" : `${p.inventory} in stock`}</span>
                 <span>· {p.fulfillmentKind ?? "physical"}</span>
-                {p.subsOnly && <span className="rounded bg-beam/[0.18] px-1.5 py-px text-[8px] font-bold text-beam-soft">SUBS</span>}
                 <StatusBadge status={p.status} />
               </div>
             </div>
@@ -198,10 +197,6 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
             </>
           )}
           <textarea value={form.description} onChange={(e) => set({ description: e.target.value })} placeholder="Description" className="min-h-24 resize-none rounded-[13px] border border-white/12 bg-white/[0.06] px-4 py-3 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none sm:col-span-2" />
-          <label className="flex h-12 items-center gap-2.5 rounded-[13px] border border-white/12 bg-white/[0.04] px-4 text-[12px] text-ink-dim sm:col-span-2">
-            <input type="checkbox" checked={form.subsOnly} onChange={(e) => set({ subsOnly: e.target.checked })} className="size-4 accent-[#40acff]" />
-            Subscribers only
-          </label>
           <label className="flex h-12 items-center gap-2.5 rounded-[13px] border border-white/12 bg-white/[0.04] px-4 text-[12px] text-ink-dim sm:col-span-2">
             <input type="checkbox" checked={form.allowRepeatPurchase} onChange={(e) => set({ allowRepeatPurchase: e.target.checked })} className="size-4 accent-[#40acff]" />
             Allow the same fan to purchase more than once

@@ -92,7 +92,7 @@ export function ChatDashboard() {
           <div className="flex flex-col gap-2.5">
             <ToggleRow
               icon={<UserPlus className="size-4" />}
-              label="Subscribers-only chat"
+              label="Members-only chat"
               hint="Only members can send messages"
               on={settings.subscribersOnly}
               onToggle={() => setSettings((s) => ({ ...s, subscribersOnly: !s.subscribersOnly }))}

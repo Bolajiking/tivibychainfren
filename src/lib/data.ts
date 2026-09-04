@@ -42,29 +42,28 @@ function memoHot<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
 }
 
 // ── Creators ───────────────────────────────────────────────────────
-/**
- * The real follower count for a channel: distinct active subscribers (free
- * follows + unexpired paid subs), never below the denormalised column. This
- * makes the public count correct even when `subscriber_count` drifted low —
- * the case where a creator with fans was shown as having zero.
- */
+/** Free audience relationships only; paid membership never changes this count. */
 export async function getCreatorFollowerCount(creatorId: string, fallback = 0): Promise<number> {
-  const db = getSupabase();
-  if (!db) return fallback;
-  const { data } = await db
-    .from("subscriptions")
-    .select("subscriber_address,expires_at")
-    .eq("creator_id", creatorId.toLowerCase())
-    .limit(5000);
-  if (!data) return fallback;
-  const now = Date.now();
-  const active = new Set(
-    data
-      .filter((s) => !s.expires_at || new Date(String(s.expires_at)).getTime() > now)
-      .map((s) => String(s.subscriber_address ?? "").toLowerCase())
-      .filter(Boolean),
-  );
-  return Math.max(fallback, active.size);
+  const counts = await getCreatorAudienceCounts([creatorId]);
+  return counts?.get(creatorId.toLowerCase())?.followerCount ?? fallback;
+}
+
+/** Active paid channel access only; following never changes this count. */
+export async function getCreatorMemberCount(creatorId: string, fallback = 0): Promise<number> {
+  const counts = await getCreatorAudienceCounts([creatorId]);
+  return counts?.get(creatorId.toLowerCase())?.activeMemberCount ?? fallback;
+}
+
+async function getCreatorAudienceCounts(creatorIds: string[]): Promise<Map<string, { followerCount: number; activeMemberCount: number }> | null> {
+  const db = supabaseAdmin();
+  if (!db || creatorIds.length === 0) return null;
+  const canonicalIds = [...new Set(creatorIds.map((id) => id.toLowerCase()))];
+  const { data, error } = await db.rpc("get_channel_audience_counts", { p_creator_ids: canonicalIds });
+  if (error || !Array.isArray(data)) return null;
+  return new Map(data.map((row) => [String(row.creator_id).toLowerCase(), {
+    followerCount: Number(row.follower_count ?? 0),
+    activeMemberCount: Number(row.active_member_count ?? 0),
+  }]));
 }
 
 export async function getCreatorByUsername(username: string): Promise<Creator | null> {
@@ -88,7 +87,12 @@ export async function listCreators(): Promise<Creator[]> {
   if (db) {
     return memoHot("creators:list", async () => {
       const { data } = await db.from("creators").select("*").order("subscriber_count", { ascending: false });
-      return (data ?? []).map(rowToCreator);
+      const creators = (data ?? []).map(rowToCreator);
+      const counts = await getCreatorAudienceCounts(creators.map((creator) => creator.creatorId));
+      if (!counts) return creators;
+      return creators
+        .map((creator) => ({ ...creator, subscriberCount: counts.get(creator.creatorId)?.followerCount ?? 0 }))
+        .sort((a, b) => b.subscriberCount - a.subscriberCount);
     });
   }
   return clone(seed.creators);

@@ -8,6 +8,8 @@ import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
 import { useSession } from "@/lib/store/session";
 import { resolveChannel } from "@/lib/channel-search";
+import { followCreator } from "@/lib/profile-client";
+import { buildAuthHref } from "@/lib/auth/redirect";
 
 /**
  * Add a channel to your profile by its link or handle (tvin.bio/<name>, @name,
@@ -16,14 +18,19 @@ import { resolveChannel } from "@/lib/channel-search";
  */
 export function AddChannel({ variant = "rail" }: { variant?: "rail" | "row" }) {
   const router = useRouter();
-  const subscribe = useSession((s) => s.subscribe);
-  const isSubscribed = useSession((s) => s.isSubscribed);
+  const follow = useSession((s) => s.follow);
+  const isFollowing = useSession((s) => s.isFollowing);
+  const user = useSession((s) => s.user);
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function add() {
     if (!value.trim()) return;
+    if (!user) {
+      router.push(buildAuthHref({ role: "viewer", next: "/explore", reason: "follow" }));
+      return;
+    }
     setBusy(true);
     try {
       const creator = await resolveChannel(value);
@@ -31,10 +38,15 @@ export function AddChannel({ variant = "rail" }: { variant?: "rail" | "row" }) {
         toast.error("No channel found at that link");
         return;
       }
-      if (isSubscribed(creator.creatorId)) {
+      if (isFollowing(creator.creatorId)) {
         toast(`${creator.displayName} is already on your list`);
       } else {
-        subscribe(creator.creatorId, {
+        const followerCount = await followCreator(creator.username, user.walletAddress);
+        if (followerCount === null) {
+          toast.error("Couldn't save that follow. Try again.");
+          return;
+        }
+        follow(creator.creatorId, {
           creatorId: creator.creatorId,
           username: creator.username,
           displayName: creator.displayName,

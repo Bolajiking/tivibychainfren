@@ -27,7 +27,7 @@ import type { Creator } from "@/lib/types";
  */
 export function Sidebar({ query = "", active }: { query?: string; active?: "explore" | "following" }) {
   const router = useRouter();
-  const { creator, subscriptions } = useSession();
+  const { creator, followedChannels } = useSession();
   const collapsed = useSession((s) => s.navCollapsed);
   const toggleNav = useSession((s) => s.toggleNav);
   const openWallet = useSession((s) => s.openWallet);
@@ -96,11 +96,11 @@ export function Sidebar({ query = "", active }: { query?: string; active?: "expl
             </>
           ))}
 
-        {subscriptions.length > 0 &&
+        {followedChannels.length > 0 &&
           (collapsed ? (
             <div className="mt-1.5 flex flex-col items-center gap-2.5">
               {!creator && <span aria-hidden className="h-px w-7 bg-white/[0.08]" />}
-              {subscriptions.slice(0, 6).map((c) => (
+              {followedChannels.slice(0, 6).map((c) => (
                 <Link key={c.creatorId} href={`/${c.username}`} aria-label={c.displayName} className="opacity-90 transition-opacity hover:opacity-100">
                   <Avatar seed={c.avatarColor ?? "#242424"} src={c.avatarUrl} size={38} />
                 </Link>
@@ -109,7 +109,7 @@ export function Sidebar({ query = "", active }: { query?: string; active?: "expl
           ) : (
             <>
               <SidebarLabel>Following</SidebarLabel>
-              {subscriptions.map((c) => (
+              {followedChannels.map((c) => (
                 <ChannelLink key={c.creatorId} seed={c.avatarColor ?? "#242424"} src={c.avatarUrl} name={c.displayName} href={`/${c.username}`} />
               ))}
             </>
@@ -333,7 +333,7 @@ export function ViewerTabBar() {
   const router = useRouter();
   const openWallet = useSession((s) => s.openWallet);
   const creator = useSession((s) => s.creator);
-  const subscriptions = useSession((s) => s.subscriptions);
+  const followedChannels = useSession((s) => s.followedChannels);
 
   function onWallet() {
     if (!useSession.getState().user) router.push(buildAuthHref({ role: "viewer", next: "/wallet", reason: "wallet" }));
@@ -344,7 +344,7 @@ export function ViewerTabBar() {
   // else the first they follow. A pure viewer is never pushed toward the claim
   // flow from their fan chrome (that's a creator action). They get What's on +
   // Wallet, and Following once they follow someone.
-  const channelHref = creator ? `/${creator.username}` : subscriptions[0] ? `/${subscriptions[0].username}` : null;
+  const channelHref = creator ? `/${creator.username}` : followedChannels[0] ? `/${followedChannels[0].username}` : null;
   const channelLabel = creator ? "My channel" : "Following";
 
   return (

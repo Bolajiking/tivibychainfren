@@ -21,7 +21,7 @@ const MAX_VIDEO_BYTES = 5 * 1024 * 1024 * 1024;
 const MODES: { id: ViewMode; label: string }[] = [
   { id: "free", label: "Free" },
   { id: "one-time", label: "Pay-per-view" },
-  { id: "monthly", label: "Subscribers" },
+  { id: "monthly", label: "Members" },
 ];
 
 export function VideoManager() {

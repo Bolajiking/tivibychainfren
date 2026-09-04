@@ -37,7 +37,7 @@ export function UnlockGate({
   unlockKeys: UnlockKeys;
   /** the gated resource, so the server can record the unlock against it */
   resource?: { kind: "stream" | "video"; playbackId: string };
-  onUnlocked: (door: Door) => void;
+  onUnlocked?: (door: Door) => void;
 }) {
   const [step, setStep] = useState<"gate" | "checkout">("gate");
   const [door, setDoor] = useState<Door>("monthly");
@@ -57,7 +57,7 @@ export function UnlockGate({
       resource: resource ? { ...resource, viewMode: door } : undefined,
       recipientName: creatorName,
     });
-    if (tx?.outcome === "settled") onUnlocked(door);
+    if (tx?.outcome === "settled") onUnlocked?.(door);
     else if (tx) setRecoveryReceipt(tx.receiptRef ?? tx.txHash);
   }
 
@@ -72,7 +72,7 @@ export function UnlockGate({
     <>
       <Sheet open={open} onOpenChange={close} title="Choose how to watch">
         {phase === "preparing" || phase === "confirming" ? (
-          <PaymentProgress phase={phase} amountUsd={amount} label={door === "monthly" ? "subscription" : "unlock"} />
+          <PaymentProgress phase={phase} amountUsd={amount} label={door === "monthly" ? "membership" : "unlock"} />
         ) : phase === "success" && recoveryReceipt ? (
           <div className="pb-2">
             <div className="font-display text-[20px] font-semibold">Payment received</div>
@@ -85,7 +85,7 @@ export function UnlockGate({
         ) : phase === "success" ? (
           <div className="pb-2">
             <SuccessBurst
-              title={door === "monthly" ? "Subscribed" : "Unlocked"}
+              title={door === "monthly" ? "Membership active" : "Unlocked"}
               subtitle={door === "monthly" ? `You're in for every ${creatorName} drop` : "Access is ready"}
               tone="green"
             />
@@ -125,7 +125,7 @@ export function UnlockGate({
               )}
             >
               <div>
-                <div className="text-[13.5px] font-semibold text-ink-soft">Subscribe</div>
+                <div className="text-[13.5px] font-semibold text-ink-soft">Become a member</div>
                 <div className="mt-0.5 text-[11.5px] text-muted">Every stream, the replays, the chat</div>
               </div>
               <div className="receipt text-[19px] text-ink-soft">
@@ -142,7 +142,7 @@ export function UnlockGate({
         ) : (
           <>
             <div className="font-display text-[20px] font-semibold tracking-[-0.01em]">
-              {door === "monthly" ? `Subscribe to ${creatorName}` : `Unlock this ${contentNoun}`}
+              {door === "monthly" ? `Join ${creatorName}` : `Unlock this ${contentNoun}`}
             </div>
             <div className="mt-1 text-[12px] text-muted">
               goes directly to {creatorName} · <span className="receipt">0%</span> platform cut
@@ -168,7 +168,7 @@ export function UnlockGate({
             ) : (
               <>
                 <Button size="lg" className="mt-3.5 w-full" onClick={pay} disabled={isBusy}>
-                  {door === "monthly" ? "Confirm subscription" : "Unlock"} ·&nbsp;
+                  {door === "monthly" ? "Confirm membership" : "Unlock"} ·&nbsp;
                   <span className="receipt">${amount.toFixed(2)}</span>
                 </Button>
                 {error && <PaymentFailure className="mt-3" onRetry={pay} retryDisabled={isBusy} />}
@@ -178,7 +178,7 @@ export function UnlockGate({
         )}
       </Sheet>
 
-      <FundSheet open={fundOpen} onOpenChange={setFundOpen} needFor={amount} actionLabel={door === "monthly" ? "subscribe" : "unlock"} onFunded={() => { reset(); pay(); }} />
+      <FundSheet open={fundOpen} onOpenChange={setFundOpen} needFor={amount} actionLabel={door === "monthly" ? "join" : "unlock"} onFunded={() => { reset(); pay(); }} />
     </>
   );
 }

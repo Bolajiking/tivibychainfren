@@ -159,7 +159,7 @@ export const videoComments: VodComment[] = [
 
 export const notifications: CreatorNotification[] = [
   { id: "n1", type: "donation", title: "New tip", message: "kemi tipped $5", walletAddress: ADDR.kemi, amount: 5, createdAt: iso(-300) },
-  { id: "n2", type: "subscription", title: "New subscriber", message: "seyi subscribed", walletAddress: ADDR.seyi, createdAt: iso(-600) },
+  { id: "n2", type: "subscription", title: "New member", message: "seyi joined as a member", walletAddress: ADDR.seyi, createdAt: iso(-600) },
   { id: "n3", type: "order", title: "New order", message: "tobi bought Tour hoodie", walletAddress: ADDR.tobi, amount: 40, createdAt: iso(-900) },
 ];
 

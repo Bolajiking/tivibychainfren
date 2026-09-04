@@ -62,7 +62,7 @@ export function useCreatorProfile() {
         // No backend in mock mode — never hit the real API (it can't resolve).
         setPayload(
           sessionCreator
-            ? { creator: sessionCreator, stream: fallbackStream(sessionCreator), videos: [], products: [], featuredProducts: [], notifications: [], orders: [] }
+            ? { creator: sessionCreator, audience: { followerCount: sessionCreator.subscriberCount, activeMemberCount: 0 }, stream: fallbackStream(sessionCreator), videos: [], products: [], featuredProducts: [], notifications: [], orders: [] }
             : null,
         );
         setLoading(false);

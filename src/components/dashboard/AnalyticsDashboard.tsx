@@ -22,8 +22,8 @@ export function AnalyticsDashboard() {
     const earnings =
       notifications.reduce((s, n) => s + (n.amount ?? 0), 0) +
       orders.filter((o) => o.status === "completed").reduce((s, o) => s + o.amount, 0);
-    const newSubs = notifications.filter((n) => n.type === "subscription").length;
-    return { views, earnings, newSubs, videoCount: videos.length };
+    const newMembers = notifications.filter((n) => n.type === "subscription").length;
+    return { views, earnings, newMembers, videoCount: videos.length };
   }, [payload]);
 
   const topVideos = useMemo(() => [...(payload?.videos ?? [])].sort((a, b) => b.views - a.views).slice(0, 6), [payload?.videos]);
@@ -45,8 +45,9 @@ export function AnalyticsDashboard() {
         <p className="mt-1 text-[12.5px] text-muted">How your channel is growing across audience, content and revenue.</p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label="Subscribers" value={formatCount(creator.subscriberCount ?? 0)} hint={stats.newSubs ? `+${stats.newSubs} recently` : "All-time"} />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        <StatTile label="Followers" value={formatCount(payload?.audience.followerCount ?? creator.subscriberCount ?? 0)} hint="Free audience" />
+        <StatTile label="Members" value={formatCount(payload?.audience.activeMemberCount ?? 0)} hint={stats.newMembers ? `+${stats.newMembers} recently` : "Active access"} />
         <StatTile label="Video views" value={formatCount(stats.views)} hint={`${stats.videoCount} ${stats.videoCount === 1 ? "video" : "videos"}`} />
         <StatTile label="Total earned" value={money(stats.earnings)} />
         <StatTile label="Avg / video" value={formatCount(stats.videoCount ? Math.round(stats.views / stats.videoCount) : 0)} hint="views" />
@@ -84,12 +85,13 @@ export function AnalyticsDashboard() {
         {/* audience snapshot */}
         <Panel title="Snapshot">
           <div className="flex flex-col gap-3">
-            <SnapshotRow icon={<Users className="size-4" />} tone="bg-earn/[0.16] text-earn" label="Subscribers" value={formatCount(creator.subscriberCount ?? 0)} />
+            <SnapshotRow icon={<Users className="size-4" />} tone="bg-earn/[0.16] text-earn" label="Followers" value={formatCount(payload?.audience.followerCount ?? creator.subscriberCount ?? 0)} />
+            <SnapshotRow icon={<Users className="size-4" />} tone="bg-beam/[0.16] text-beam-soft" label="Members" value={formatCount(payload?.audience.activeMemberCount ?? 0)} />
             <SnapshotRow icon={<Eye className="size-4" />} tone="bg-beam/[0.16] text-beam-soft" label="Total views" value={formatCount(stats.views)} />
             <SnapshotRow icon={<HandCoins className="size-4" />} tone="bg-earn/[0.16] text-earn" label="Total earned" value={money(stats.earnings)} />
             <SnapshotRow icon={<Film className="size-4" />} tone="bg-white/[0.08] text-muted" label="Published videos" value={String(stats.videoCount)} />
           </div>
-          <p className="mt-4 text-[10.5px] leading-relaxed text-faint">Numbers update from real videos, orders, tips, subscriptions and notifications as fans watch and pay.</p>
+          <p className="mt-4 text-[10.5px] leading-relaxed text-faint">Numbers update from real videos, orders, tips, memberships and notifications as fans watch and pay.</p>
         </Panel>
       </div>
     </DashboardShell>

@@ -1,20 +1,12 @@
 import { NextResponse } from "next/server";
-import { getCreatorByUsername } from "@/lib/data";
+import { getCreatorByUsername, getCreatorFollowerCount } from "@/lib/data";
 import { supabaseAdmin } from "@/lib/db/client";
 import { resolveOwner, authError } from "@/lib/auth/owner";
+import { MOCK_MODE } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Persist a free follow. The "Follow" button was previously client-only — it
- * updated local state but never the database, so `subscriber_count` stayed 0
- * and every surface showed a creator with real fans as having none.
- *
- * This writes a free-tier `subscriptions` row (no expiry) and increments the
- * denormalised `subscriber_count` exactly once per fan, race-safe via the
- * `increment_subscriber_count` RPC. Idempotent: a fan who already follows (free
- * or paid) never double-counts.
- */
+/** Persist a free relationship only. Paid access is a separate domain. */
 export async function POST(req: Request, ctx: { params: Promise<{ username: string }> }) {
   const { username } = await ctx.params;
 
@@ -40,39 +32,38 @@ export async function POST(req: Request, ctx: { params: Promise<{ username: stri
 
   // A creator following themselves would inflate their own count.
   if (creatorId === fanAddress) {
-    return NextResponse.json({ ok: true, following: true, subscriberCount: creator.subscriberCount });
+    const followerCount = await getCreatorFollowerCount(creatorId, creator.subscriberCount);
+    return NextResponse.json({ ok: true, following: false, followerCount });
   }
 
   const db = supabaseAdmin();
   if (!db) {
-    // Mock / unconfigured — the client keeps the optimistic local count.
-    return NextResponse.json({ ok: true, following: true, subscriberCount: creator.subscriberCount + 1 });
-  }
-
-  // Only a fan's first follow inserts a row and bumps the count.
-  const existing = await db
-    .from("subscriptions")
-    .select("id")
-    .eq("creator_id", creatorId)
-    .eq("subscriber_address", fanAddress)
-    .limit(1)
-    .maybeSingle();
-
-  if (!existing.data) {
-    const inserted = await db.from("subscriptions").insert({
-      creator_id: creatorId,
-      subscriber_address: fanAddress,
-      view_mode: "free",
-      amount: 0,
-      expires_at: null,
-    });
-    if (!inserted.error) {
-      await db.rpc("increment_subscriber_count", { p_creator_id: creatorId });
+    if (!MOCK_MODE) {
+      return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
     }
+    // The fully local demo has no canonical database.
+    return NextResponse.json({ ok: true, following: true, followerCount: creator.subscriberCount + 1 });
   }
 
-  const refreshed = await db.from("creators").select("subscriber_count").eq("creator_id", creatorId).maybeSingle();
-  const subscriberCount = Number(refreshed.data?.subscriber_count ?? creator.subscriberCount + 1);
+  const result = await db.rpc("follow_channel", {
+    p_creator_id: creatorId,
+    p_follower_address: fanAddress,
+  });
+  if (result.error) {
+    console.error("[follow] atomic follow failed", { code: result.error.code });
+    return NextResponse.json({ ok: false, error: "follow_write_failed" }, { status: 500 });
+  }
 
-  return NextResponse.json({ ok: true, following: true, subscriberCount }, { headers: { "cache-control": "no-store" } });
+  const payload = result.data && typeof result.data === "object"
+    ? result.data as Record<string, unknown>
+    : {};
+  const followerCount = Number(payload.follower_count);
+
+  return NextResponse.json({
+    ok: true,
+    following: payload.following === true,
+    followerCount: Number.isSafeInteger(followerCount) && followerCount >= 0
+      ? followerCount
+      : creator.subscriberCount,
+  }, { headers: { "cache-control": "no-store" } });
 }

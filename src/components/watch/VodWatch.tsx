@@ -25,7 +25,7 @@ import type { Creator, Video, VodComment, Product } from "@/lib/types";
 
 export function VodWatch({ creator, video, initialComments, products }: { creator: Creator; video: Video; initialComments: VodComment[]; products: Product[] }) {
   const { user, requireAuth, getAuthedUser } = useAuthIntent("viewer");
-  const { isSubscribed, subscribe, isUnlocked } = useSession();
+  const { isFollowing, follow: rememberFollow, isUnlocked } = useSession();
   const [gateOpen, setGateOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const [buy, setBuy] = useState<Product | null>(null);
@@ -35,27 +35,32 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
 
   const wallets = user?.walletAddresses ?? [];
   const isOwner = matchesAny(wallets, creator.creatorId);
-  const subscribed = isSubscribed(creator.creatorId);
+  const following = isFollowing(creator.creatorId);
   const unlocked = isUnlocked(`video_access_${video.playbackId}`) || isUnlocked(`creator_access_${creator.creatorId}`);
   const gated = video.viewMode !== "free";
   // The owner always has access to their own replay — never gate them out of it.
-  const locked = !isOwner && gated && !subscribed && !unlocked && !hasAccess({ resource: video, wallets });
+  const locked = !isOwner && gated && !unlocked && !hasAccess({ resource: video, wallets });
 
   useEffect(() => { if (locked) setGateOpen(true); }, [locked]);
 
   /** F3 — one tap, and the creator owns the relationship. */
   function follow() {
     if (!requireAuth({ role: "viewer", reason: "follow", subject: creator.displayName })) return;
-    if (subscribed) return;
-    subscribe(creator.creatorId, {
-      creatorId: creator.creatorId,
-      username: creator.username,
-      displayName: creator.displayName,
-      avatarColor: creator.avatarColor,
-      avatarUrl: creator.avatarUrl,
+    if (following) return;
+    void followCreator(creator.username, useSession.getState().user?.walletAddress).then((count) => {
+      if (typeof count !== "number") {
+        toast.error("Couldn't save that follow. Try again.");
+        return;
+      }
+      rememberFollow(creator.creatorId, {
+        creatorId: creator.creatorId,
+        username: creator.username,
+        displayName: creator.displayName,
+        avatarColor: creator.avatarColor,
+        avatarUrl: creator.avatarUrl,
+      });
+      toast.success(`You follow ${creator.displayName}`);
     });
-    toast.success(`You follow ${creator.displayName}`);
-    void followCreator(creator.username, useSession.getState().user?.walletAddress);
   }
   const activeProducts = products.filter((p) => p.status === "active");
   const normalizedComment = normalizeChatText(commentText);
@@ -135,8 +140,8 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
             </Button>
           ) : (
             <>
-              <Button size="pill" variant={subscribed ? "secondary" : "accent"} onClick={follow}>
-                {subscribed ? "Following" : "Follow"}
+              <Button size="pill" variant={following ? "secondary" : "accent"} onClick={follow}>
+                {following ? "Following" : "Follow"}
               </Button>
               <Button size="pill" variant="secondary" onClick={() => { if (requireAuth({ role: "viewer", reason: "tip", subject: creator.displayName })) setTipOpen(true); }}><TipGlyph size={16} /> Tip</Button>
             </>
@@ -210,7 +215,6 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
           monthly: [`creator_access_${creator.creatorId}`],
         }}
         resource={{ kind: "video", playbackId: video.playbackId }}
-        onUnlocked={(door) => { if (door === "monthly") subscribe(creator.creatorId, { creatorId: creator.creatorId, username: creator.username, displayName: creator.displayName, avatarColor: creator.avatarColor, avatarUrl: creator.avatarUrl }); }}
       />
       <TipSheet
         open={tipOpen}
@@ -220,14 +224,14 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
         presets={[1, 3, 5, 10]}
         resource={{ kind: "video", playbackId: video.playbackId }}
         onSent={() => toast.success("Tip sent")}
-        onFollow={subscribed ? undefined : follow}
+        onFollow={following ? undefined : follow}
       />
       <PurchaseSheet
         product={buy}
         open={!!buy}
         onOpenChange={(v) => !v && setBuy(null)}
         creatorName={creator.displayName}
-        onFollow={subscribed ? undefined : follow}
+        onFollow={following ? undefined : follow}
       />
       </div>
     </CreatorTheme>

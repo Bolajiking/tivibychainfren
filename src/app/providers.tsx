@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import { AuthProvider } from "@/lib/auth/PrivyProvider";
 import { CreatorHydrator } from "@/lib/auth/CreatorHydrator";
+import { FollowsHydrator } from "@/lib/auth/FollowsHydrator";
 import { ServiceWorkerRegistrar } from "@/components/pwa/ServiceWorkerRegistrar";
 import { PaymentRecoveryBridge } from "@/lib/payments/PaymentRecoveryBridge";
 
@@ -38,6 +39,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <QueryClientProvider client={client}>
       <AuthProvider>
         <CreatorHydrator />
+        <FollowsHydrator />
         <ServiceWorkerRegistrar />
         <PaymentRecoveryBridge />
         {children}

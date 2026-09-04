@@ -20,7 +20,7 @@ import { resolveCreatorAccent } from "@/lib/creator-theme";
  */
 export function OfflineChannels() {
   const hydrated = useHydrated();
-  const subscriptions = useSession((s) => s.subscriptions);
+  const followedChannels = useSession((s) => s.followedChannels);
   const creator = useSession((s) => s.creator);
 
   if (!hydrated) return null;
@@ -36,7 +36,7 @@ export function OfflineChannels() {
           accentColor: creator.accentColor,
         }]
       : []),
-    ...subscriptions,
+    ...followedChannels,
   ];
 
   return (

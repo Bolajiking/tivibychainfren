@@ -149,6 +149,10 @@ export interface CreatorNotification {
 
 export interface CreatorProfilePayload {
   creator: Creator;
+  audience: {
+    followerCount: number;
+    activeMemberCount: number;
+  };
   stream: Stream | null;
   videos: Video[];
   products: Product[];

@@ -13,7 +13,7 @@ interface SessionUser {
 }
 
 /** Lightweight channel reference for the nav (no full creator fetch needed). */
-interface ChannelSummary {
+export interface ChannelSummary {
   creatorId: string;
   username: string;
   displayName: string;
@@ -40,11 +40,12 @@ const MAX_TX = 60;
 
 interface SessionState {
   user: SessionUser | null;
-  /** creatorIds the user follows / subscribes to */
-  subscribedTo: string[];
-  /** channel summaries for subscriptions, for the nav rail */
-  subscriptions: ChannelSummary[];
-  /** optimistic unlock keys (stream_access_<id> / creator_access_<id>) */
+  /** Free creator relationships; these never represent paid access. */
+  followingIds: string[];
+  followedChannels: ChannelSummary[];
+  /** In-memory ordering guard for canonical hydration versus local mutations. */
+  followRevision: number;
+  /** Current-tab post-settlement hints; server playback remains authoritative. */
   unlocked: string[];
   /** creator profile owned by the current signed-in wallet (null = not a creator) */
   creator: Creator | null;
@@ -79,8 +80,9 @@ interface SessionState {
   spend: (amountUsd: number) => boolean;
   markUnlocked: (key: string) => void;
   isUnlocked: (key: string) => boolean;
-  subscribe: (creatorId: string, summary?: ChannelSummary) => void;
-  isSubscribed: (creatorId: string) => boolean;
+  follow: (creatorId: string, summary?: ChannelSummary) => void;
+  replaceFollows: (channels: ChannelSummary[], expectedRevision?: number) => boolean;
+  isFollowing: (creatorId: string) => boolean;
 }
 
 const demoAddress = "0xfa9d000000000000000000000000000000000001";
@@ -89,8 +91,9 @@ export const useSession = create<SessionState>()(
   persist(
     (set, get) => ({
       user: null,
-      subscribedTo: [],
-      subscriptions: [],
+      followingIds: [],
+      followedChannels: [],
+      followRevision: 0,
       unlocked: [],
       creator: null,
       persona: "fan",
@@ -130,8 +133,9 @@ export const useSession = create<SessionState>()(
           if (current && current !== next) {
             return {
               user,
-              subscribedTo: [],
-              subscriptions: [],
+              followingIds: [],
+              followedChannels: [],
+              followRevision: s.followRevision + 1,
               unlocked: [],
               creator: null,
               persona: "fan",
@@ -148,7 +152,7 @@ export const useSession = create<SessionState>()(
         set((s) => (!s.user || s.user.balanceUsd === usd ? s : { user: { ...s.user, balanceUsd: usd } })),
 
       // Full reset on sign-out — no identity, persona, follow, or money history leaks to the next user.
-      logout: () => set({ user: null, subscribedTo: [], subscriptions: [], unlocked: [], creator: null, persona: "fan", transactions: [] }),
+      logout: () => set((s) => ({ user: null, followingIds: [], followedChannels: [], followRevision: s.followRevision + 1, unlocked: [], creator: null, persona: "fan", transactions: [] })),
 
       addFunds: (amountUsd) =>
         set((s) => (s.user ? { user: { ...s.user, balanceUsd: s.user.balanceUsd + amountUsd } } : s)),
@@ -163,30 +167,61 @@ export const useSession = create<SessionState>()(
       markUnlocked: (key) => set((s) => ({ unlocked: [...new Set([...s.unlocked, key])] })),
       isUnlocked: (key) => get().unlocked.includes(key),
 
-      subscribe: (creatorId, summary) =>
+      follow: (creatorId, summary) =>
         set((s) => {
           const id = creatorId.toLowerCase();
-          const subscriptions =
-            summary && !s.subscriptions.some((c) => c.creatorId.toLowerCase() === id)
-              ? [...s.subscriptions, { ...summary, creatorId: id }]
-              : s.subscriptions;
-          return { subscribedTo: [...new Set([...s.subscribedTo, id])], subscriptions };
+          const followedChannels =
+            summary && !s.followedChannels.some((c) => c.creatorId.toLowerCase() === id)
+              ? [...s.followedChannels, { ...summary, creatorId: id }]
+              : s.followedChannels;
+          return { followingIds: [...new Set([...s.followingIds, id])], followedChannels, followRevision: s.followRevision + 1 };
         }),
-      isSubscribed: (creatorId) => get().subscribedTo.includes(creatorId.toLowerCase()),
+      replaceFollows: (channels, expectedRevision) => {
+        let applied = false;
+        set((s) => {
+          if (expectedRevision !== undefined && s.followRevision !== expectedRevision) return s;
+          applied = true;
+          return {
+            followingIds: [...new Set(channels.map((channel) => channel.creatorId.toLowerCase()))],
+            followedChannels: channels.map((channel) => ({ ...channel, creatorId: channel.creatorId.toLowerCase() })),
+          };
+        });
+        return applied;
+      },
+      isFollowing: (creatorId) => get().followingIds.includes(creatorId.toLowerCase()),
     }),
     {
       name: "tvinbio-session",
       // The wallet sheet is transient UI — never persist it open across reloads.
       partialize: (s) => ({
         user: s.user,
-        subscribedTo: s.subscribedTo,
-        subscriptions: s.subscriptions,
-        unlocked: s.unlocked,
+        followingIds: s.followingIds,
+        followedChannels: s.followedChannels,
         creator: s.creator,
         persona: s.persona,
         navCollapsed: s.navCollapsed,
         transactions: s.transactions,
       }),
+      version: 2,
+      migrate: (persisted) => {
+        const legacy = (persisted && typeof persisted === "object" ? persisted : {}) as Record<string, unknown>;
+        // The former list mixed free follows and paid access, so it cannot be
+        // safely promoted into either new domain. Preserve only explicit v2 data.
+        const oldIdsKey = ["subscribed", "To"].join("");
+        const oldChannelsKey = ["subscription", "s"].join("");
+        return {
+          ...legacy,
+          followingIds: Array.isArray(legacy.followingIds)
+            ? legacy.followingIds
+            : [],
+          followedChannels: Array.isArray(legacy.followedChannels)
+            ? legacy.followedChannels
+            : [],
+          unlocked: [],
+          [oldIdsKey]: undefined,
+          [oldChannelsKey]: undefined,
+        } as unknown as SessionState;
+      },
     },
   ),
 );

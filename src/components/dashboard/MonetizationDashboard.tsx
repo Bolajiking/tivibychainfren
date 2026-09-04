@@ -40,7 +40,7 @@ export function MonetizationDashboard() {
   if (!user || !creator || !stream) {
     return (
       <DashboardShell title="Monetization" active="money" creator={creator}>
-        <DashboardEmpty icon={<HandCoins className="size-5" />} title="Set up your channel first" body="Subscriptions, tips and sales all settle to your channel — set up your profile to start earning." />
+        <DashboardEmpty icon={<HandCoins className="size-5" />} title="Set up your channel first" body="Memberships, tips and sales all settle to your channel — set up your profile to start earning." />
       </DashboardShell>
     );
   }
@@ -53,7 +53,7 @@ export function MonetizationDashboard() {
         { playbackId: stream.playbackId, viewMode: "monthly", amount: subPrice, currentStream: stream },
         user.walletAddress,
       );
-      toast.success("Subscription price updated");
+      toast.success("Membership price updated");
     } catch {
       toast.error("Couldn't update price");
     } finally {
@@ -72,16 +72,16 @@ export function MonetizationDashboard() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatTile label="Total earned" value={money(totals.total)} />
-        <StatTile label="Subscriptions" value={money(totals.subs)} />
+        <StatTile label="Memberships" value={money(totals.subs)} />
         <StatTile label="Tips" value={money(totals.tips)} />
         <StatTile label="Store sales" value={money(totals.sales)} />
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.3fr]">
         <div className="flex flex-col gap-4">
-          {/* subscription tier */}
-          <Panel title="Subscription tier">
-            <p className="text-[11.5px] text-muted">What members pay monthly to unlock your subscriber content.</p>
+          {/* membership tier */}
+          <Panel title="Membership tier">
+            <p className="text-[11.5px] text-muted">What members pay monthly to unlock members-only content.</p>
             <div className="mt-3 flex items-center gap-2 rounded-[12px] border border-white/12 bg-white/[0.05] px-3">
               <span className="text-muted">$</span>
               <input value={subPrice} onChange={(e) => setSubPrice(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" className="h-[46px] flex-1 bg-transparent text-[15px] font-semibold text-white focus:outline-none" />
@@ -124,7 +124,7 @@ export function MonetizationDashboard() {
             <div className="flex flex-col items-center gap-1.5 py-10 text-center">
               <ArrowUpRight className="size-6 text-ghost" />
               <div className="text-[12.5px] font-semibold text-ink-dim">No earnings yet</div>
-              <div className="text-[10.5px] text-faint">Subscriptions, tips and orders will show up here.</div>
+              <div className="text-[10.5px] text-faint">Memberships, tips and orders will show up here.</div>
             </div>
           )}
         </Panel>
@@ -163,7 +163,7 @@ function buildLedger(notifications: CreatorNotification[], orders: CreatorOrder[
 
 function labelForType(t: string) {
   if (t === "donation") return "Tip received";
-  if (t === "subscription") return "New subscriber";
+  if (t === "subscription") return "New member";
   if (t === "order") return "Store sale";
   return "Payment";
 }
