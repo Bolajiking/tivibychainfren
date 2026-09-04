@@ -12,6 +12,7 @@ test("access migration creates separate least-privilege domains", async () => {
     "channel_follows",
     "channel_access_plans",
     "channel_access_grants",
+    "livestream_access_events",
     "content_access_policies",
     "content_entitlements",
     "access_migration_quarantine",
@@ -43,6 +44,10 @@ test("wallets, money, plan terms, and scoped identities are constrained", async 
   assert.match(sql, /unique \(source_payment_id\)/i);
   assert.match(sql, /foreign key[\s\S]*\(creator_id, resource_kind, resource_id, source_offer_revision\)[\s\S]*references content_access_policies/i);
   assert.match(sql, /livestream_event_id uuid/i);
+  assert.match(sql, /create table if not exists livestream_access_events/i);
+  assert.match(sql, /unique \(creator_id, resource_id\)/i);
+  assert.match(sql, /foreign key[\s\S]*\(creator_id, resource_id, livestream_event_id\)[\s\S]*references livestream_access_events/i);
+  assert.match(sql, /protect_livestream_access_event[\s\S]*livestream event identities are immutable/i);
   assert.match(sql, /resource_kind = 'livestream' and livestream_event_id is not null/i);
   assert.match(sql, /resource_kind = 'vod' and livestream_event_id is null/i);
   assert.match(sql, /foreign key[\s\S]*\(creator_id, resource_kind, resource_id, source_offer_revision, livestream_event_id\)[\s\S]*references content_access_policies/i);
@@ -108,6 +113,7 @@ test("database checker proves migration, isolation, and rollback-only execution"
     "legacy reader preservation",
     "constraint definition",
     "livestream event identity",
+    "later event revision",
     "current replay lookup index",
   ]) assert.match(check, new RegExp(proof, "i"));
   assert.match(check, /pg_constraint/i);

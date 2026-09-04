@@ -93,6 +93,21 @@ create table if not exists channel_access_grants (
     references channel_access_plans(creator_id, plan_id, revision)
 );
 
+-- Stable event identity is separate from mutable offer revisions. This makes
+-- one livestream resource map to exactly one event forever and prevents an
+-- event ID from being reused for another resource.
+create table if not exists livestream_access_events (
+  id uuid primary key default gen_random_uuid(),
+  creator_id text not null references creators(creator_id) on delete restrict,
+  resource_id text not null check (length(trim(resource_id)) > 0),
+  created_at timestamptz not null default now(),
+  constraint livestream_access_events_creator_wallet check (
+    creator_id = lower(creator_id) and creator_id ~ '^0x[0-9a-f]{40}$'
+  ),
+  constraint livestream_access_events_resource unique (creator_id, resource_id),
+  constraint livestream_access_events_reference unique (creator_id, resource_id, id)
+);
+
 create table if not exists content_access_policies (
   id uuid primary key default gen_random_uuid(),
   creator_id text not null references creators(creator_id) on delete cascade,
@@ -126,7 +141,10 @@ create table if not exists content_access_policies (
   ),
   constraint content_access_policies_identity unique (creator_id, resource_kind, resource_id, offer_revision),
   constraint content_access_policies_event_revision unique
-    (creator_id, resource_kind, resource_id, offer_revision, livestream_event_id)
+    (creator_id, resource_kind, resource_id, offer_revision, livestream_event_id),
+  constraint content_access_policies_livestream_event foreign key
+    (creator_id, resource_id, livestream_event_id)
+    references livestream_access_events(creator_id, resource_id, id)
 );
 
 create table if not exists content_entitlements (
@@ -220,6 +238,22 @@ create index if not exists content_entitlements_policy_revision_idx
   on content_entitlements(creator_id, resource_kind, resource_id, source_offer_revision);
 create index if not exists access_migration_quarantine_status_idx
   on access_migration_quarantine(status, reason);
+
+create or replace function protect_livestream_access_event()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  raise exception 'livestream event identities are immutable';
+end;
+$$;
+drop trigger if exists livestream_access_event_immutable on livestream_access_events;
+create trigger livestream_access_event_immutable
+before update or delete on livestream_access_events
+for each row execute function protect_livestream_access_event();
+revoke all on function protect_livestream_access_event() from public, anon, authenticated;
+grant execute on function protect_livestream_access_event() to service_role;
 
 create or replace function protect_published_channel_access_plan_revision()
 returns trigger
@@ -414,6 +448,17 @@ where s.view_mode <> 'free'
   )
 on conflict (source_table, source_key, reason) do nothing;
 
+-- Deterministic legacy IDs make retries stable while the dedicated relation
+-- prevents later policy revisions from changing the event identity.
+insert into livestream_access_events (id, creator_id, resource_id, created_at)
+select md5('tivi-livestream-event:' || lower(trim(s.creator_id)) || ':' || s.playback_id)::uuid,
+  lower(trim(s.creator_id)), s.playback_id, s.created_at
+from streams s
+join creators c on c.creator_id = lower(trim(s.creator_id))
+  and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$'
+where lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
+on conflict (creator_id, resource_id) do nothing;
+
 -- Build one explicit policy record for every stream and VOD. Public and exact
 -- one-time offers are active immediately. A legacy monthly policy is active as
 -- members-only only where an exact paid creator-membership price is evidenced;
@@ -566,6 +611,7 @@ on conflict (source_table, source_key, reason) do nothing;
 alter table channel_follows enable row level security;
 alter table channel_access_plans enable row level security;
 alter table channel_access_grants enable row level security;
+alter table livestream_access_events enable row level security;
 alter table content_access_policies enable row level security;
 alter table content_entitlements enable row level security;
 alter table access_migration_quarantine enable row level security;
@@ -574,6 +620,7 @@ alter table access_feature_state enable row level security;
 revoke all on channel_follows from public, anon, authenticated;
 revoke all on channel_access_plans from public, anon, authenticated;
 revoke all on channel_access_grants from public, anon, authenticated;
+revoke all on livestream_access_events from public, anon, authenticated;
 revoke all on content_access_policies from public, anon, authenticated;
 revoke all on content_entitlements from public, anon, authenticated;
 revoke all on access_migration_quarantine from public, anon, authenticated;
@@ -582,6 +629,7 @@ revoke all on access_feature_state from public, anon, authenticated;
 grant all on channel_follows to service_role;
 grant all on channel_access_plans to service_role;
 grant all on channel_access_grants to service_role;
+grant all on livestream_access_events to service_role;
 grant all on content_access_policies to service_role;
 grant all on content_entitlements to service_role;
 grant all on access_migration_quarantine to service_role;

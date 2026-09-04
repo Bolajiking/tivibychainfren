@@ -238,6 +238,13 @@ BEGIN
     WHERE (resource_kind = 'livestream' AND livestream_event_id IS NULL)
        OR (resource_kind = 'vod' AND livestream_event_id IS NOT NULL)
     UNION ALL
+    SELECT p.id FROM content_access_policies p
+    LEFT JOIN livestream_access_events event
+      ON event.creator_id = p.creator_id
+      AND event.resource_id = p.resource_id
+      AND event.id = p.livestream_event_id
+    WHERE p.resource_kind = 'livestream' AND event.id IS NULL
+    UNION ALL
     SELECT id FROM content_entitlements
     WHERE (resource_kind = 'livestream' AND livestream_event_id IS NULL)
        OR (resource_kind = 'vod' AND livestream_event_id IS NOT NULL)
@@ -259,7 +266,7 @@ BEGIN
   WHERE n.nspname = 'public'
     AND c.relname = any(array[
       'channel_follows', 'channel_access_plans', 'channel_access_grants',
-      'content_access_policies', 'content_entitlements',
+      'livestream_access_events', 'content_access_policies', 'content_entitlements',
       'access_migration_quarantine', 'access_feature_state'
     ]) AND NOT c.relrowsecurity;
   IF v_count <> 0 THEN RAISE EXCEPTION 'row level security missing: %', v_count; END IF;
@@ -271,7 +278,7 @@ BEGIN
   WHERE ns.nspname = 'public'
     AND rel.relname = any(array[
       'channel_follows', 'channel_access_plans', 'channel_access_grants',
-      'content_access_policies', 'content_entitlements',
+      'livestream_access_events', 'content_access_policies', 'content_entitlements',
       'access_migration_quarantine', 'access_feature_state'
     ])
     AND (acl.grantee = 0 -- PUBLIC pseudo-role
@@ -305,10 +312,14 @@ BEGIN
     ('channel_access_grants', 'channel_access_grants_term', 'c'),
     ('channel_access_grants', 'channel_access_grants_source_payment', 'u'),
     ('channel_access_grants', 'channel_access_grants_plan_revision', 'f'),
+    ('livestream_access_events', 'livestream_access_events_creator_wallet', 'c'),
+    ('livestream_access_events', 'livestream_access_events_resource', 'u'),
+    ('livestream_access_events', 'livestream_access_events_reference', 'u'),
     ('content_access_policies', 'content_access_policies_creator_wallet', 'c'),
     ('content_access_policies', 'content_access_policies_offer', 'c'),
     ('content_access_policies', 'content_access_policies_identity', 'u'),
     ('content_access_policies', 'content_access_policies_event_revision', 'u'),
+    ('content_access_policies', 'content_access_policies_livestream_event', 'f'),
     ('content_entitlements', 'content_entitlements_buyer_wallet', 'c'),
     ('content_entitlements', 'content_entitlements_creator_wallet', 'c'),
     ('content_entitlements', 'content_entitlements_event_scope', 'c'),
@@ -334,6 +345,8 @@ BEGIN
     ('content_access_policies', 'content_access_policies_creator_wallet', '^0x[0-9a-f]{40}$'),
     ('content_access_policies', 'content_access_policies_identity',
       'UNIQUE (creator_id, resource_kind, resource_id, offer_revision)'),
+    ('content_access_policies', 'content_access_policies_livestream_event',
+      'FOREIGN KEY (creator_id, resource_id, livestream_event_id)'),
     ('content_entitlements', 'content_entitlements_buyer_wallet', '^0x[0-9a-f]{40}$'),
     ('content_entitlements', 'content_entitlements_creator_wallet', '^0x[0-9a-f]{40}$'),
     ('content_entitlements', 'content_entitlements_policy_revision',
@@ -426,14 +439,15 @@ BEGIN
   SELECT count(*) INTO v_count
   FROM information_schema.columns
   WHERE table_schema = 'public'
-    AND table_name in ('channel_access_grants', 'content_access_policies', 'content_entitlements')
+    AND table_name in ('channel_access_grants', 'livestream_access_events', 'content_access_policies', 'content_entitlements')
     AND column_name in ('product_id', 'order_id', 'commerce_entitlement_id');
   IF v_count <> 0 THEN RAISE EXCEPTION 'store entitlement isolation violated by columns: %', v_count; END IF;
 
   SELECT count(*) INTO v_count
   FROM pg_constraint c
   WHERE c.contype = 'f'
-    AND c.conrelid in ('channel_access_grants'::regclass, 'content_access_policies'::regclass, 'content_entitlements'::regclass)
+    AND c.conrelid in ('channel_access_grants'::regclass, 'livestream_access_events'::regclass,
+      'content_access_policies'::regclass, 'content_entitlements'::regclass)
     AND c.confrelid in ('products'::regclass, 'orders'::regclass, 'commerce_entitlements'::regclass);
   IF v_count <> 0 THEN RAISE EXCEPTION 'store entitlement isolation violated by foreign keys: %', v_count; END IF;
 
@@ -700,6 +714,57 @@ BEGIN
         'tivi-livestream-event:' || e.creator_id || ':' || e.resource_id
       )::uuid
   ) THEN RAISE EXCEPTION 'livestream event identity fixture mismatch'; END IF;
+  UPDATE content_access_policies SET is_current = false, updated_at = now()
+    WHERE resource_kind = 'livestream' AND resource_id = 'access-ticket-live' AND offer_revision = 1;
+  INSERT INTO content_access_policies (
+    creator_id, resource_kind, resource_id, policy, amount_usdc_units,
+    includes_replay, canonical_replay_id, livestream_event_id,
+    offer_revision, is_current, resolution_state
+  ) VALUES (
+    '0x00000000000000000000000000000000000000a1', 'livestream',
+    'access-ticket-live', 'one_time_only', 2000000, true,
+    'access-ticket-live-replay',
+    md5('tivi-livestream-event:' || '0x00000000000000000000000000000000000000a1' || ':' || 'access-ticket-live')::uuid,
+    2, true, 'active'
+  );
+  IF NOT EXISTS (
+    SELECT 1
+    FROM content_entitlements e
+    JOIN content_access_policies accepted
+      ON accepted.creator_id = e.creator_id
+      AND accepted.resource_kind = e.resource_kind
+      AND accepted.resource_id = e.resource_id
+      AND accepted.offer_revision = e.source_offer_revision
+      AND accepted.livestream_event_id = e.livestream_event_id
+      AND accepted.includes_replay
+    JOIN content_access_policies current_policy
+      ON current_policy.creator_id = e.creator_id
+      AND current_policy.resource_kind = 'livestream'
+      AND current_policy.resource_id = e.resource_id
+      AND current_policy.livestream_event_id = e.livestream_event_id
+      AND current_policy.is_current
+      AND current_policy.canonical_replay_id = 'access-ticket-live-replay'
+    WHERE e.resource_id = 'access-ticket-live'
+  ) THEN RAISE EXCEPTION 'settled replay right did not survive later policy revision'; END IF;
+  BEGIN
+    INSERT INTO content_access_policies (
+      creator_id, resource_kind, resource_id, policy, amount_usdc_units,
+      includes_replay, livestream_event_id, offer_revision, is_current, resolution_state
+    ) VALUES (
+      '0x00000000000000000000000000000000000000a1', 'livestream',
+      'access-ticket-live', 'one_time_only', 2000000, true,
+      '33333333-3333-4333-8333-333333333333', 3, false, 'active'
+    );
+    RAISE EXCEPTION 'later event revision changed immutable event identity';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE livestream_access_events SET resource_id = 'changed-event-resource'
+      WHERE resource_id = 'access-ticket-live';
+    RAISE EXCEPTION 'livestream event identity row unexpectedly changed';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'livestream event identities are immutable' THEN RAISE; END IF;
+  END;
   IF (SELECT count(*) FROM content_entitlements
       WHERE resource_id = 'access-ticket-vod'
         AND buyer_address = '0x00000000000000000000000000000000000000f4') <> 1 THEN
