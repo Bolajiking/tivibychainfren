@@ -208,6 +208,9 @@ language plpgsql
 set search_path = public
 as $$
 begin
+  if tg_op = 'DELETE' then
+    raise exception 'content access policy revisions are immutable';
+  end if;
   if new.id is distinct from old.id
     or new.creator_id is distinct from old.creator_id
     or new.resource_kind is distinct from old.resource_kind
@@ -226,7 +229,7 @@ end;
 $$;
 drop trigger if exists content_access_policy_revision_immutable on content_access_policies;
 create trigger content_access_policy_revision_immutable
-before update on content_access_policies
+before update or delete on content_access_policies
 for each row execute function protect_content_access_policy_revision();
 revoke all on function protect_content_access_policy_revision() from public, anon, authenticated;
 grant execute on function protect_content_access_policy_revision() to service_role;
@@ -241,15 +244,15 @@ on conflict (feature_key) do nothing;
 -- with an existing canonical creator map exactly once; malformed and orphaned
 -- source rows remain available to the legacy reader and are quarantined below.
 insert into channel_follows (creator_id, follower_address, created_at, updated_at)
-select lower(s.creator_id), lower(s.subscriber_address),
+select lower(trim(s.creator_id)), lower(trim(s.subscriber_address)),
   min(coalesce(s.subscribed_at, now())), max(coalesce(s.subscribed_at, now()))
 from subscriptions s
-join creators c on c.creator_id = lower(s.creator_id)
+join creators c on c.creator_id = lower(trim(s.creator_id))
 where view_mode = 'free'
-  and lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+  and lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
   and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$'
-  and lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
-group by lower(s.creator_id), lower(s.subscriber_address)
+  and lower(trim(s.subscriber_address)) ~ '^0x[0-9a-f]{40}$'
+group by lower(trim(s.creator_id)), lower(trim(s.subscriber_address))
 on conflict (creator_id, follower_address) do nothing;
 
 -- A paid legacy monthly row proves only a fixed paid-through term. It does not
@@ -258,7 +261,7 @@ on conflict (creator_id, follower_address) do nothing;
 with ranked_legacy_grants as (
   select s.*,
     row_number() over (
-      partition by lower(s.creator_id), lower(s.subscriber_address)
+      partition by lower(trim(s.creator_id)), lower(trim(s.subscriber_address))
       order by s.expires_at desc, s.subscribed_at desc, s.id desc
     ) as relationship_rank
   from subscriptions s
@@ -266,9 +269,9 @@ with ranked_legacy_grants as (
     and s.amount > 0
     and s.expires_at is not null
     and s.expires_at > s.subscribed_at
-    and lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
-    and lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
-    and exists (select 1 from creators c where c.creator_id = lower(s.creator_id)
+    and lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
+    and lower(trim(s.subscriber_address)) ~ '^0x[0-9a-f]{40}$'
+    and exists (select 1 from creators c where c.creator_id = lower(trim(s.creator_id))
       and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
 )
 insert into channel_access_grants (
@@ -276,7 +279,7 @@ insert into channel_access_grants (
   grant_kind, starts_at, paid_through, expires_at, status, created_at, updated_at
 )
 select
-  lower(creator_id), lower(subscriber_address),
+  lower(trim(creator_id)), lower(trim(subscriber_address)),
   'legacy-subscription:' || id::text, nullif(lower(tx_hash), ''), id,
   'fixed_term', subscribed_at, expires_at, expires_at,
   case when expires_at > now() then 'active' else 'expired' end,
@@ -290,20 +293,20 @@ on conflict (legacy_source_subscription_id) do nothing;
 with ranked_legacy_grants as (
   select s.*,
     row_number() over (
-      partition by lower(s.creator_id), lower(s.subscriber_address)
+      partition by lower(trim(s.creator_id)), lower(trim(s.subscriber_address))
       order by s.expires_at desc nulls last, s.subscribed_at desc, s.id desc
     ) as relationship_rank
   from subscriptions s
   where s.view_mode = 'monthly'
     and s.amount > 0 and s.expires_at is not null and s.expires_at > s.subscribed_at
-    and lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
-    and lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
-    and exists (select 1 from creators c where c.creator_id = lower(s.creator_id)
+    and lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
+    and lower(trim(s.subscriber_address)) ~ '^0x[0-9a-f]{40}$'
+    and exists (select 1 from creators c where c.creator_id = lower(trim(s.creator_id))
       and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
 )
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
 select 'subscriptions', id::text, 'superseded_legacy_channel_grant',
-  jsonb_build_object('creator_id', lower(creator_id), 'subscriber_address', lower(subscriber_address), 'expires_at', expires_at)
+  jsonb_build_object('creator_id', lower(trim(creator_id)), 'subscriber_address', lower(trim(subscriber_address)), 'expires_at', expires_at)
 from ranked_legacy_grants
 where relationship_rank > 1
 on conflict (source_table, source_key, reason) do nothing;
@@ -314,18 +317,18 @@ select 'subscriptions', s.id::text, 'invalid_wallet_identity',
   jsonb_build_object('creator_fingerprint', md5(coalesce(s.creator_id, '<null>')),
     'member_fingerprint', md5(coalesce(s.subscriber_address, '<null>')), 'view_mode', s.view_mode::text)
 from subscriptions s
-where lower(s.creator_id) !~ '^0x[0-9a-f]{40}$'
-   or lower(s.subscriber_address) !~ '^0x[0-9a-f]{40}$'
+where lower(trim(s.creator_id)) !~ '^0x[0-9a-f]{40}$'
+   or lower(trim(s.subscriber_address)) !~ '^0x[0-9a-f]{40}$'
 on conflict (source_table, source_key, reason) do nothing;
 
 -- A syntactically valid source may still reference no canonical creator.
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
 select 'subscriptions', s.id::text, 'orphan_creator',
-  jsonb_build_object('creator_id', lower(s.creator_id), 'view_mode', s.view_mode::text)
+  jsonb_build_object('creator_id', lower(trim(s.creator_id)), 'view_mode', s.view_mode::text)
 from subscriptions s
-where lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
-  and lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
-  and not exists (select 1 from creators c where c.creator_id = lower(s.creator_id)
+where lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
+  and lower(trim(s.subscriber_address)) ~ '^0x[0-9a-f]{40}$'
+  and not exists (select 1 from creators c where c.creator_id = lower(trim(s.creator_id))
     and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
 on conflict (source_table, source_key, reason) do nothing;
 
@@ -334,16 +337,16 @@ on conflict (source_table, source_key, reason) do nothing;
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
 select 'subscriptions', s.id::text, 'ambiguous_legacy_subscription',
   jsonb_build_object(
-    'creator_id', lower(s.creator_id),
-    'subscriber_address', lower(s.subscriber_address),
+    'creator_id', lower(trim(s.creator_id)),
+    'subscriber_address', lower(trim(s.subscriber_address)),
     'view_mode', s.view_mode::text,
     'expires_at', s.expires_at
   )
 from subscriptions s
 where s.view_mode <> 'free'
-  and lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
-  and lower(s.subscriber_address) ~ '^0x[0-9a-f]{40}$'
-  and exists (select 1 from creators c where c.creator_id = lower(s.creator_id)
+  and lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
+  and lower(trim(s.subscriber_address)) ~ '^0x[0-9a-f]{40}$'
+  and exists (select 1 from creators c where c.creator_id = lower(trim(s.creator_id))
     and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
   and not (
     s.view_mode = 'monthly' and s.amount > 0 and s.expires_at is not null
@@ -356,31 +359,31 @@ on conflict (source_table, source_key, reason) do nothing;
 -- members-only only where an exact paid creator-membership price is evidenced;
 -- everything else is marked legacy_only and deny-safe in the new resolver.
 with provable_membership_creators as (
-  select distinct lower(s.creator_id) as creator_id
+  select distinct lower(trim(s.creator_id)) as creator_id
   from subscriptions s
-  join creators c on c.creator_id = lower(s.creator_id)
+  join creators c on c.creator_id = lower(trim(s.creator_id))
   where s.view_mode = 'monthly'
     and s.amount > 0 and s.expires_at is not null and s.expires_at > s.subscribed_at
-    and lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+    and lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
     and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$'
     and s.amount * 1000000 = trunc(s.amount * 1000000)
     and s.amount * 1000000 <= 9223372036854775807::numeric
     and c.subscription_price_usdc_units = (s.amount * 1000000)::bigint
 ), legacy_resources as (
   select 'livestream'::text as resource_kind, s.playback_id as resource_id,
-    lower(s.creator_id) as creator_id, s.view_mode, s.amount,
+    lower(trim(s.creator_id)) as creator_id, s.view_mode, s.amount,
     s.one_time_price_usdc_units, s.record as includes_replay, s.created_at
   from streams s
-  join creators c on c.creator_id = lower(s.creator_id)
+  join creators c on c.creator_id = lower(trim(s.creator_id))
     and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$'
-  where lower(s.creator_id) ~ '^0x[0-9a-f]{40}$'
+  where lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
   union all
-  select 'vod', v.playback_id, lower(v.creator_id), v.view_mode, v.amount,
+  select 'vod', v.playback_id, lower(trim(v.creator_id)), v.view_mode, v.amount,
     v.one_time_price_usdc_units, null::boolean, v.created_at
   from videos v
-  join creators c on c.creator_id = lower(v.creator_id)
+  join creators c on c.creator_id = lower(trim(v.creator_id))
     and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$'
-  where lower(v.creator_id) ~ '^0x[0-9a-f]{40}$'
+  where lower(trim(v.creator_id)) ~ '^0x[0-9a-f]{40}$'
 ), classified as (
   select r.*,
     case
@@ -414,21 +417,21 @@ on conflict (creator_id, resource_kind, resource_id, offer_revision) do nothing;
 -- on the legacy resolver and are visible for manual repair.
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
 select 'streams', s.playback_id,
-  case when lower(s.creator_id) !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
+  case when lower(trim(s.creator_id)) !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
   jsonb_build_object('resource_kind', 'livestream', 'creator_fingerprint', md5(coalesce(s.creator_id, '<null>')))
 from streams s
-where lower(s.creator_id) !~ '^0x[0-9a-f]{40}$'
-   or not exists (select 1 from creators c where c.creator_id = lower(s.creator_id)
+where lower(trim(s.creator_id)) !~ '^0x[0-9a-f]{40}$'
+   or not exists (select 1 from creators c where c.creator_id = lower(trim(s.creator_id))
      and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
 on conflict (source_table, source_key, reason) do nothing;
 
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
 select 'videos', v.playback_id,
-  case when lower(v.creator_id) !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
+  case when lower(trim(v.creator_id)) !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
   jsonb_build_object('resource_kind', 'vod', 'creator_fingerprint', md5(coalesce(v.creator_id, '<null>')))
 from videos v
-where lower(v.creator_id) !~ '^0x[0-9a-f]{40}$'
-   or not exists (select 1 from creators c where c.creator_id = lower(v.creator_id)
+where lower(trim(v.creator_id)) !~ '^0x[0-9a-f]{40}$'
+   or not exists (select 1 from creators c where c.creator_id = lower(trim(v.creator_id))
      and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
 on conflict (source_table, source_key, reason) do nothing;
 
@@ -451,30 +454,30 @@ insert into content_entitlements (
   buyer_address, creator_id, resource_kind, resource_id,
   source_offer_revision, source_payment_id, settled_at, created_at
 )
-select paid.wallet, p.creator_id, 'livestream', s.playback_id, p.offer_revision,
-  'legacy-paid-user:' || md5('livestream' || chr(31) || s.playback_id || chr(31) || paid.wallet),
+select lower(trim(paid.wallet)), p.creator_id, 'livestream', s.playback_id, p.offer_revision,
+  'legacy-paid-user:' || md5('livestream' || chr(31) || s.playback_id || chr(31) || lower(trim(paid.wallet))),
   s.created_at, s.created_at
 from streams s
 cross join lateral unnest(s.paid_users) as paid(wallet)
-join content_access_policies p on p.creator_id = lower(s.creator_id)
+join content_access_policies p on p.creator_id = lower(trim(s.creator_id))
   and p.resource_kind = 'livestream' and p.resource_id = s.playback_id
   and p.offer_revision = 1
-where paid.wallet ~ '^0x[0-9a-f]{40}$'
+where paid.wallet is not null and lower(trim(paid.wallet)) ~ '^0x[0-9a-f]{40}$'
 on conflict (buyer_address, resource_kind, resource_id) do nothing;
 
 insert into content_entitlements (
   buyer_address, creator_id, resource_kind, resource_id,
   source_offer_revision, source_payment_id, settled_at, created_at
 )
-select paid.wallet, p.creator_id, 'vod', v.playback_id, p.offer_revision,
-  'legacy-paid-user:' || md5('vod' || chr(31) || v.playback_id || chr(31) || paid.wallet),
+select lower(trim(paid.wallet)), p.creator_id, 'vod', v.playback_id, p.offer_revision,
+  'legacy-paid-user:' || md5('vod' || chr(31) || v.playback_id || chr(31) || lower(trim(paid.wallet))),
   v.created_at, v.created_at
 from videos v
 cross join lateral unnest(v.paid_users) as paid(wallet)
-join content_access_policies p on p.creator_id = lower(v.creator_id)
+join content_access_policies p on p.creator_id = lower(trim(v.creator_id))
   and p.resource_kind = 'vod' and p.resource_id = v.playback_id
   and p.offer_revision = 1
-where paid.wallet ~ '^0x[0-9a-f]{40}$'
+where paid.wallet is not null and lower(trim(paid.wallet)) ~ '^0x[0-9a-f]{40}$'
 on conflict (buyer_address, resource_kind, resource_id) do nothing;
 
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
@@ -482,7 +485,7 @@ select 'streams', s.playback_id || ':' || md5(coalesce(paid.wallet, '<null>')), 
   jsonb_build_object('resource_id', s.playback_id, 'wallet_fingerprint', md5(coalesce(paid.wallet, '<null>')))
 from streams s
 cross join lateral unnest(s.paid_users) as paid(wallet)
-where paid.wallet is null or paid.wallet !~ '^0x[0-9a-f]{40}$'
+where paid.wallet is null or lower(trim(paid.wallet)) !~ '^0x[0-9a-f]{40}$'
 on conflict (source_table, source_key, reason) do nothing;
 
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
@@ -490,7 +493,7 @@ select 'videos', v.playback_id || ':' || md5(coalesce(paid.wallet, '<null>')), '
   jsonb_build_object('resource_id', v.playback_id, 'wallet_fingerprint', md5(coalesce(paid.wallet, '<null>')))
 from videos v
 cross join lateral unnest(v.paid_users) as paid(wallet)
-where paid.wallet is null or paid.wallet !~ '^0x[0-9a-f]{40}$'
+where paid.wallet is null or lower(trim(paid.wallet)) !~ '^0x[0-9a-f]{40}$'
 on conflict (source_table, source_key, reason) do nothing;
 
 -- New access records are server-owned. RLS plus explicit privilege revocation

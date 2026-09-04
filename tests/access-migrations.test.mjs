@@ -42,6 +42,8 @@ test("wallets, money, plan terms, and scoped identities are constrained", async 
   assert.match(sql, /unique \(source_payment_id\)/i);
   assert.match(sql, /foreign key[\s\S]*\(creator_id, resource_kind, resource_id, source_offer_revision\)[\s\S]*references content_access_policies/i);
   assert.match(sql, /create trigger content_access_policy_revision_immutable/i);
+  assert.match(sql, /before update or delete on content_access_policies/i);
+  assert.match(sql, /tg_op = 'DELETE'[\s\S]*content access policy revisions are immutable/i);
 });
 
 test("migration backfills only proven access and quarantines ambiguity", async () => {
@@ -50,6 +52,10 @@ test("migration backfills only proven access and quarantines ambiguity", async (
   assert.match(sql, /insert into channel_follows[\s\S]*from subscriptions[\s\S]*where view_mode = 'free'[\s\S]*\^0x\[0-9a-f\]\{40\}\$[\s\S]*exists \(select 1 from creators/i);
   assert.match(sql, /insert into channel_access_grants[\s\S]*where s\.view_mode = 'monthly'[\s\S]*s\.expires_at is not null/i);
   assert.match(sql, /insert into content_entitlements[\s\S]*cross join lateral unnest\([sv]\.paid_users\)[\s\S]*\^0x\[0-9a-f\]\{40\}\$/i);
+  assert.match(sql, /select lower\(trim\(paid\.wallet\)\)[\s\S]*legacy-paid-user:[\s\S]*lower\(trim\(paid\.wallet\)\)/i);
+  assert.match(sql, /where paid\.wallet is not null and lower\(trim\(paid\.wallet\)\) ~ '\^0x\[0-9a-f\]\{40\}\$'/i);
+  assert.match(sql, /where paid\.wallet is null or lower\(trim\(paid\.wallet\)\) !~ '\^0x\[0-9a-f\]\{40\}\$'/i);
+  assert.match(sql, /select lower\(trim\(s\.creator_id\)\), lower\(trim\(s\.subscriber_address\)\)/i);
   assert.match(sql, /invalid_paid_user_wallet/i);
   assert.match(sql, /invalid_wallet_identity/i);
   assert.match(sql, /orphan_creator/i);
@@ -93,6 +99,10 @@ test("database checker proves migration, isolation, and rollback-only execution"
   ]) assert.match(check, new RegExp(proof, "i"));
   assert.match(check, /pg_constraint/i);
   assert.match(check, /pg_get_constraintdef/i);
+  assert.match(check, /pg_namespace/i);
+  assert.match(check, /conrelid[\s\S]*rel\.oid/i);
+  assert.match(check, /nspname = 'public'/i);
+  assert.match(check, /acl\.grantee = 0[\s\S]*PUBLIC/i);
   assert.match(check, /phase[\s\S]*in \('compare', 'new_reads', 'legacy_rollback_closed'\)/i);
   const liveInvariant = check.slice(check.indexOf("const invariantSql"), check.indexOf("let sql;"));
   assert.doesNotMatch(liveInvariant, /access_feature_state[^;]*<> 'compare'/i);
