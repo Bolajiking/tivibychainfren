@@ -1,0 +1,131 @@
+import type { ChannelGrantKind, ContentAccessPolicy, ResourceKind } from "@/lib/types";
+
+export type AccessFeaturePhase = "compare" | "new_reads" | "legacy_rollback_closed";
+export type AccessDecisionReason =
+  | "creator_owner"
+  | "public_resource"
+  | "content_entitlement"
+  | "active_channel_grant"
+  | "access_required"
+  | "access_policy_unavailable"
+  | "access_data_unavailable";
+
+export type AccessDecision = { allowed: boolean; reason: AccessDecisionReason };
+
+export interface PlaybackAccessPolicy {
+  creatorId: string;
+  resourceKind: ResourceKind;
+  resourceId: string;
+  policy: ContentAccessPolicy | null;
+  resolutionState: "active" | "legacy_only";
+}
+
+export interface PlaybackChannelGrant {
+  creatorId: string;
+  memberAddress: string;
+  grantKind: ChannelGrantKind;
+  status: "scheduled" | "active" | "grace" | "expired" | "cancelled";
+  startsAt: string;
+  expiresAt: string | null;
+  cancelledAt?: string | null;
+}
+
+export interface PlaybackContentEntitlement {
+  creatorId: string;
+  buyerAddress: string;
+  resourceKind: ResourceKind;
+  resourceId: string;
+  /** Joined from the immutable offer revision accepted by a livestream buyer. */
+  replayIncludedAtPurchase?: boolean;
+  /** Read from the event's current policy revision, so replaced replays do not remain covered. */
+  currentCanonicalReplayId?: string | null;
+}
+
+export interface PlaybackAccessInput {
+  viewerWallet: string | null;
+  policy: PlaybackAccessPolicy | null;
+  channelGrants: readonly PlaybackChannelGrant[];
+  contentEntitlements: readonly PlaybackContentEntitlement[];
+  dataAvailable?: boolean;
+  now?: number;
+}
+
+const normalize = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
+const sameWallet = (left: string | null | undefined, right: string | null | undefined) =>
+  /^0x[0-9a-f]{40}$/.test(normalize(left)) && normalize(left) === normalize(right);
+
+export function resolvePlaybackAccess(input: PlaybackAccessInput): AccessDecision {
+  const policy = input.policy;
+  if (!policy) return { allowed: false, reason: "access_policy_unavailable" };
+
+  const viewer = normalize(input.viewerWallet);
+  if (sameWallet(viewer, policy.creatorId)) return { allowed: true, reason: "creator_owner" };
+  if (policy.resolutionState === "active" && policy.policy === "public") {
+    return { allowed: true, reason: "public_resource" };
+  }
+  if (input.dataAvailable === false) return { allowed: false, reason: "access_data_unavailable" };
+
+  if (viewer && input.contentEntitlements.some((entitlement) =>
+    isExactEntitlement(entitlement, policy, viewer) || isPromisedReplayEntitlement(entitlement, policy, viewer)
+  )) {
+    return { allowed: true, reason: "content_entitlement" };
+  }
+
+  if (
+    policy.resolutionState === "active" &&
+    (policy.policy === "members_only" || policy.policy === "members_or_one_time") &&
+    input.channelGrants.some((grant) => isActiveChannelGrant(grant, policy.creatorId, viewer, input.now ?? Date.now()))
+  ) {
+    return { allowed: true, reason: "active_channel_grant" };
+  }
+
+  return { allowed: false, reason: "access_required" };
+}
+
+function isExactEntitlement(
+  entitlement: PlaybackContentEntitlement,
+  policy: PlaybackAccessPolicy,
+  viewer: string,
+) {
+  return sameWallet(entitlement.buyerAddress, viewer)
+    && sameWallet(entitlement.creatorId, policy.creatorId)
+    && entitlement.resourceKind === policy.resourceKind
+    && entitlement.resourceId === policy.resourceId;
+}
+
+function isPromisedReplayEntitlement(
+  entitlement: PlaybackContentEntitlement,
+  policy: PlaybackAccessPolicy,
+  viewer: string,
+) {
+  return policy.resourceKind === "vod"
+    && entitlement.resourceKind === "livestream"
+    && entitlement.replayIncludedAtPurchase === true
+    && entitlement.currentCanonicalReplayId === policy.resourceId
+    && sameWallet(entitlement.buyerAddress, viewer)
+    && sameWallet(entitlement.creatorId, policy.creatorId);
+}
+
+function isActiveChannelGrant(
+  grant: PlaybackChannelGrant,
+  creatorId: string,
+  viewer: string,
+  now: number,
+) {
+  if (!sameWallet(grant.creatorId, creatorId) || !sameWallet(grant.memberAddress, viewer)) return false;
+  if (grant.status !== "active" && grant.status !== "grace") return false;
+  if (grant.status === "grace" && grant.grantKind !== "recurring_term") return false;
+  const startsAt = Date.parse(grant.startsAt);
+  if (!Number.isFinite(startsAt) || startsAt > now) return false;
+  if (grant.grantKind === "permanent") return grant.expiresAt === null;
+  const expiresAt = grant.expiresAt === null ? Number.NaN : Date.parse(grant.expiresAt);
+  return Number.isFinite(expiresAt) && expiresAt > now;
+}
+
+export function choosePlaybackDecision(input: {
+  phase: AccessFeaturePhase;
+  legacyAllowed: boolean;
+  newDecision: AccessDecision;
+}): boolean {
+  return input.phase === "compare" ? input.legacyAllowed : input.newDecision.allowed;
+}

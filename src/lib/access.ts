@@ -1,5 +1,8 @@
 import type { Stream, Video } from "@/lib/types";
 
+export { choosePlaybackDecision, resolvePlaybackAccess } from "@/lib/access-resolver";
+export type { AccessDecision, AccessDecisionReason, AccessFeaturePhase } from "@/lib/access-resolver";
+
 /** Normalize an EVM address to the canonical lowercase ownership key. */
 export const normalizeAddress = (v: string | null | undefined) => (v ?? "").trim().toLowerCase();
 export const isEvmAddress = (v: string) => /^0x[a-fA-F0-9]{40}$/.test(v.trim());

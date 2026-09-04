@@ -1,6 +1,9 @@
 import { PrivyClient } from "@privy-io/node";
 import { config } from "@/lib/config";
-import { extractEvmWalletAddressesFromUnknown } from "@/lib/auth/wallets";
+import {
+  extractEmbeddedEvmWalletAddressFromUnknown,
+  extractEvmWalletAddressesFromUnknown,
+} from "@/lib/auth/wallets";
 
 export class PrivyAuthError extends Error {
   status: number;
@@ -15,6 +18,8 @@ interface AuthenticatedPrivyUser {
   userId: string;
   walletAddress: string;
   walletAddresses: string[];
+  /** Canonical entitlement owner; null when Privy has not provisioned it yet. */
+  embeddedWalletAddress: string | null;
 }
 
 let client: PrivyClient | null = null;
@@ -33,12 +38,14 @@ export async function requirePrivyUser(req: Request): Promise<AuthenticatedPrivy
     const verified = await privy.utils().auth().verifyAccessToken(token);
     const user = await privy.users()._get(verified.user_id);
     const walletAddresses = extractEvmWalletAddressesFromUnknown(user);
+    const embeddedWalletAddress = extractEmbeddedEvmWalletAddressFromUnknown(user);
     if (!walletAddresses.length) throw new PrivyAuthError(403, "no_evm_wallet");
 
     return {
       userId: verified.user_id,
       walletAddress: walletAddresses[0],
       walletAddresses,
+      embeddedWalletAddress,
     };
   } catch (error) {
     if (error instanceof PrivyAuthError) throw error;

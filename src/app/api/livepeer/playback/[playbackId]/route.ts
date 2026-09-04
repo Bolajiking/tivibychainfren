@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { getPlaybackInfo } from "@/lib/livepeer/playback";
 import { createPlaybackToken, playbackTokenExpiresAt } from "@/lib/livepeer/playback-token";
 import {
@@ -7,11 +8,12 @@ import {
   requiresPlaybackAuthentication,
   type PlaybackSubscription,
 } from "@/lib/access";
+import { choosePlaybackDecision, resolvePlaybackAccess } from "@/lib/access-resolver";
+import { readAccessFeaturePhase, readPlaybackAccessSnapshot } from "@/lib/access-repository";
 import { requirePrivyUser, PrivyAuthError } from "@/lib/auth/server";
 import { config } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
 import type { Stream, Video } from "@/lib/types";
-import { hasCommercePlaybackAccess, type CommercePlaybackEntitlement } from "@/lib/commerce-playback-access";
 
 /**
  * Protected playback resolver. The URL parameter is TiVi's resource id, not a
@@ -29,21 +31,63 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   const resource = await findPlaybackResource(String(playbackId ?? ""), mode);
   if (!resource) return NextResponse.json({ state: "not_found" }, { headers: noStore });
 
+  const resourceKind = mode === "live" ? "livestream" : "vod";
+  const phase = await readAccessFeaturePhase();
+  let accessSnapshot = await readPlaybackAccessSnapshot({
+    creatorId: resource.creatorId,
+    resourceKind,
+    resourceId: resource.playbackId,
+    embeddedWalletAddress: null,
+  });
   let viewer: Awaited<ReturnType<typeof requirePrivyUser>> | null = null;
-  if (requiresPlaybackAuthentication(resource.viewMode)) {
+  const newPolicyIsPublic = accessSnapshot.dataAvailable
+    && accessSnapshot.policy?.resolutionState === "active"
+    && accessSnapshot.policy.policy === "public";
+  const needsAuthentication = phase === "compare"
+    ? requiresPlaybackAuthentication(resource.viewMode)
+    : !newPolicyIsPublic;
+  if (needsAuthentication) {
     try {
       viewer = await requirePrivyUser(req);
     } catch (error) {
       const status = error instanceof PrivyAuthError ? error.status : 401;
       return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status, headers: noStore });
     }
+  }
 
-    const subscriptions = await findSubscriptions(resource.creatorId, viewer.walletAddresses);
-    const commerceEntitlements = await findCommerceEntitlements(viewer.walletAddresses, resource.playbackId);
-    if (!hasProtectedPlaybackAccess({ resource, wallets: viewer.walletAddresses, subscriptions })
-      && !hasCommercePlaybackAccess(commerceEntitlements, viewer.walletAddresses, resource.playbackId)) {
-      return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status: 403, headers: noStore });
-    }
+  const embeddedWalletAddress = viewer?.embeddedWalletAddress ?? null;
+  if (viewer) {
+    accessSnapshot = await readPlaybackAccessSnapshot({
+      creatorId: resource.creatorId,
+      resourceKind,
+      resourceId: resource.playbackId,
+      embeddedWalletAddress,
+    });
+  }
+  const subscriptions = embeddedWalletAddress
+    ? await findSubscriptions(resource.creatorId, embeddedWalletAddress)
+    : [];
+  const legacyAllowed = hasProtectedPlaybackAccess({
+    resource,
+    wallets: embeddedWalletAddress ? [embeddedWalletAddress] : [],
+    subscriptions,
+  });
+  const newDecision = resolvePlaybackAccess({
+    viewerWallet: embeddedWalletAddress,
+    policy: accessSnapshot.policy,
+    channelGrants: accessSnapshot.channelGrants,
+    contentEntitlements: accessSnapshot.contentEntitlements,
+    dataAvailable: accessSnapshot.dataAvailable,
+  });
+  if (phase === "compare" && legacyAllowed !== newDecision.allowed) {
+    console.info("[playback-access-compare]", {
+      divergenceId: opaqueDivergenceId(resourceKind, resource.playbackId),
+      legacyAllowed,
+      newAllowed: newDecision.allowed,
+    });
+  }
+  if (!choosePlaybackDecision({ phase, legacyAllowed, newDecision })) {
+    return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status: 403, headers: noStore });
   }
 
   const providerPlaybackId = resource.livepeerPlaybackId;
@@ -57,33 +101,6 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   const info = await getPlaybackInfo(providerPlaybackId, { mode });
   if (info.state !== "ready") return NextResponse.json(info, { headers: noStore });
   return NextResponse.json({ ...info, token: await createPlaybackToken({ playbackId: providerPlaybackId, viewerId: playbackViewerId(viewer?.userId), issuer, privateKey, publicKey }), tokenExpiresAt: playbackTokenExpiresAt() }, { headers: noStore });
-}
-
-async function findCommerceEntitlements(walletAddresses: string[], playbackId: string): Promise<CommercePlaybackEntitlement[]> {
-  const db = supabaseAdmin();
-  if (!db || !walletAddresses.length || !playbackId) return [];
-  const wallets = walletAddresses.map((address) => address.toLowerCase());
-  const { data: entitlements, error } = await db.from("commerce_entitlements")
-    .select("product_id,buyer_address,expires_at,revoked_at")
-    .in("buyer_address", wallets)
-    .is("revoked_at", null);
-  if (error || !entitlements?.length) return [];
-  const productIds = [...new Set(entitlements.map((row) => String(row.product_id)))];
-  const { data: resources, error: resourceError } = await db.from("product_private_resources")
-    .select("product_id,resource_reference")
-    .in("product_id", productIds)
-    .eq("resource_reference", playbackId);
-  if (resourceError || !resources?.length) return [];
-  const references = new Map(resources.map((row) => [String(row.product_id), String(row.resource_reference)]));
-  return entitlements.flatMap((row) => {
-    const resourceReference = references.get(String(row.product_id));
-    return resourceReference ? [{
-      buyerAddress: String(row.buyer_address),
-      resourceReference,
-      expiresAt: row.expires_at ? String(row.expires_at) : null,
-      revokedAt: row.revoked_at ? String(row.revoked_at) : null,
-    }] : [];
-  });
 }
 
 const noStore = { "cache-control": "no-store" };
@@ -108,17 +125,21 @@ async function findPlaybackResource(playbackId: string, mode: "live" | "vod"): P
   };
 }
 
-async function findSubscriptions(creatorId: string, walletAddresses: string[]): Promise<PlaybackSubscription[]> {
+async function findSubscriptions(creatorId: string, embeddedWalletAddress: string): Promise<PlaybackSubscription[]> {
   const db = supabaseAdmin();
-  if (!db || !walletAddresses.length) return [];
+  if (!db || !embeddedWalletAddress) return [];
   const { data } = await db
     .from("subscriptions")
     .select("subscriber_address,expires_at")
     .eq("creator_id", creatorId.toLowerCase())
     .eq("view_mode", "monthly")
-    .in("subscriber_address", walletAddresses.map((address) => address.toLowerCase()));
+    .eq("subscriber_address", embeddedWalletAddress.toLowerCase());
   return (data ?? []).map((row) => ({
     subscriberAddress: String(row.subscriber_address),
     expiresAt: row.expires_at ? String(row.expires_at) : null,
   }));
+}
+
+function opaqueDivergenceId(resourceKind: string, resourceId: string) {
+  return createHash("sha256").update(`${resourceKind}:${resourceId}`).digest("hex").slice(0, 16);
 }

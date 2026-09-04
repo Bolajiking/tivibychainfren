@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { loadTsModule } from "./helpers/load-ts-module.mjs";
 
@@ -53,4 +54,11 @@ test("provider creation forces JWT playback so direct manifests cannot bypass Ti
     name: "private replay",
     playbackPolicy: { type: "jwt" },
   });
+});
+
+test("playback authorization no longer consults Store commerce resources", async () => {
+  const route = await readFile(new URL("../src/app/api/livepeer/playback/[playbackId]/route.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(route, /commerce_entitlements|product_private_resources|findCommerceEntitlements|hasCommercePlaybackAccess/);
+  assert.match(route, /choosePlaybackDecision/);
+  assert.match(route, /resolvePlaybackAccess/);
 });

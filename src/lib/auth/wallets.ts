@@ -28,6 +28,20 @@ export function extractEvmWalletAddressesFromUnknown(value: unknown): string[] {
   return all;
 }
 
+/**
+ * Return only the Privy-managed embedded EVM wallet used as TiVi's durable
+ * entitlement owner. External linked wallets are payment instruments, never
+ * an alternate playback identity.
+ */
+export function extractEmbeddedEvmWalletAddressFromUnknown(value: unknown): string | null {
+  let embedded: string | null = null;
+  const ignored = new Set<string>();
+  walk(value, ignored, (address, record) => {
+    if (embedded === null && isEmbeddedWalletRecord(record)) embedded = address;
+  });
+  return embedded;
+}
+
 function isEmbeddedWalletRecord(record: Record<string, unknown>): boolean {
   return record.wallet_client_type === "privy" || record.connector_type === "embedded";
 }
