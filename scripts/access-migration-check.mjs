@@ -298,25 +298,28 @@ BEGIN
   WHERE c.oid IS NULL;
   IF v_count <> 0 THEN RAISE EXCEPTION 'constraint definition missing or wrong type: %', v_count; END IF;
 
-  SELECT count(*) INTO v_count
-  FROM pg_constraint c
-  JOIN pg_class rel ON rel.oid = c.conrelid
-  JOIN pg_namespace ns ON ns.oid = rel.relnamespace
-  WHERE ns.nspname = 'public' AND rel.relname in (
-      'channel_follows', 'channel_access_plans', 'channel_access_grants',
-      'content_access_policies', 'content_entitlements'
-    ) AND (
-    (c.conname in ('channel_follows_creator_wallet', 'channel_follows_follower_wallet',
-      'channel_access_plans_creator_wallet', 'channel_access_plans_recipient_wallet',
-      'channel_access_grants_creator_wallet', 'channel_access_grants_member_wallet',
-      'content_access_policies_creator_wallet', 'content_entitlements_buyer_wallet',
-      'content_entitlements_creator_wallet')
-      AND position('^0x[0-9a-f]{40}$' in pg_get_constraintdef(c.oid)) = 0)
-    OR (c.conname = 'content_access_policies_identity'
-      AND position('UNIQUE (creator_id, resource_kind, resource_id, offer_revision)' in pg_get_constraintdef(c.oid)) = 0)
-    OR (c.conname = 'content_entitlements_policy_revision'
-      AND position('FOREIGN KEY (creator_id, resource_kind, resource_id, source_offer_revision)' in pg_get_constraintdef(c.oid)) = 0)
-  );
+  SELECT count(*) INTO v_count FROM (VALUES
+    ('channel_follows', 'channel_follows_creator_wallet', '^0x[0-9a-f]{40}$'),
+    ('channel_follows', 'channel_follows_follower_wallet', '^0x[0-9a-f]{40}$'),
+    ('channel_access_plans', 'channel_access_plans_creator_wallet', '^0x[0-9a-f]{40}$'),
+    ('channel_access_plans', 'channel_access_plans_recipient_wallet', '^0x[0-9a-f]{40}$'),
+    ('channel_access_grants', 'channel_access_grants_creator_wallet', '^0x[0-9a-f]{40}$'),
+    ('channel_access_grants', 'channel_access_grants_member_wallet', '^0x[0-9a-f]{40}$'),
+    ('content_access_policies', 'content_access_policies_creator_wallet', '^0x[0-9a-f]{40}$'),
+    ('content_access_policies', 'content_access_policies_identity',
+      'UNIQUE (creator_id, resource_kind, resource_id, offer_revision)'),
+    ('content_entitlements', 'content_entitlements_buyer_wallet', '^0x[0-9a-f]{40}$'),
+    ('content_entitlements', 'content_entitlements_creator_wallet', '^0x[0-9a-f]{40}$'),
+    ('content_entitlements', 'content_entitlements_policy_revision',
+      'FOREIGN KEY (creator_id, resource_kind, resource_id, source_offer_revision)')
+  ) required_definition(table_name, name, expected_fragment)
+  LEFT JOIN pg_namespace ns ON ns.nspname = 'public'
+  LEFT JOIN pg_class rel ON rel.relnamespace = ns.oid
+    AND rel.relname = required_definition.table_name
+  LEFT JOIN pg_constraint c ON c.conrelid = rel.oid
+    AND c.conname = required_definition.name
+  WHERE c.oid IS NULL
+    OR position(required_definition.expected_fragment in pg_get_constraintdef(c.oid)) = 0;
   IF v_count <> 0 THEN RAISE EXCEPTION 'constraint definition does not enforce exact scope: %', v_count; END IF;
   IF position('(resource_kind, resource_id) WHERE is_current' in
       pg_get_indexdef('content_access_policies_current_idx'::regclass)) = 0 THEN
@@ -459,6 +462,8 @@ INSERT INTO videos (playback_id, creator_id, title, view_mode, amount, one_time_
 
 ${accessMigration}
 ${accessMigration}
+-- A wrong-table constraint-name fixture must not affect exact definition proof.
+ALTER TABLE channel_follows ADD CONSTRAINT content_access_policies_creator_wallet CHECK (true);
 GRANT SELECT ON channel_follows TO PUBLIC;
 DO $public_privilege_probe$
 DECLARE v_count bigint;

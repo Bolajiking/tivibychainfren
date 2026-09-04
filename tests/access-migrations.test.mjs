@@ -102,6 +102,14 @@ test("database checker proves migration, isolation, and rollback-only execution"
   assert.match(check, /pg_namespace/i);
   assert.match(check, /conrelid[\s\S]*rel\.oid/i);
   assert.match(check, /nspname = 'public'/i);
+  assert.match(check, /required_definition\(table_name, name, expected_fragment\)[\s\S]*c\.conrelid = rel\.oid[\s\S]*pg_get_constraintdef\(c\.oid\)/i);
+  assert.match(check, /\('channel_follows', 'channel_follows_creator_wallet', '\^0x\[0-9a-f\]\{40\}\$'\)/i);
+  assert.match(check, /wrong-table constraint-name fixture/i);
+  const definitionProof = check.slice(
+    check.indexOf("required_definition(table_name, name, expected_fragment)"),
+    check.indexOf("content_access_policies_current_idx"),
+  );
+  assert.doesNotMatch(definitionProof, /rel\.relname in\s*\(/i);
   assert.match(check, /acl\.grantee = 0[\s\S]*PUBLIC/i);
   assert.match(check, /phase[\s\S]*in \('compare', 'new_reads', 'legacy_rollback_closed'\)/i);
   const liveInvariant = check.slice(check.indexOf("const invariantSql"), check.indexOf("let sql;"));
