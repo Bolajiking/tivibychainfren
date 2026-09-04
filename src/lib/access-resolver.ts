@@ -8,6 +8,7 @@ export type AccessDecisionReason =
   | "active_channel_grant"
   | "access_required"
   | "access_policy_unavailable"
+  | "access_policy_mismatch"
   | "access_data_unavailable";
 
 export type AccessDecision = { allowed: boolean; reason: AccessDecisionReason };
@@ -40,10 +41,22 @@ export interface PlaybackContentEntitlement {
   replayIncludedAtPurchase?: boolean;
   /** Read from the event's current policy revision, so replaced replays do not remain covered. */
   currentCanonicalReplayId?: string | null;
+  /** Immutable event identity copied from the accepted livestream policy revision. */
+  livestreamEventId?: string | null;
+  /** Immutable event identity joined from the current canonical-replay policy. */
+  currentCanonicalReplayEventId?: string | null;
+}
+
+export interface PlaybackResourceIdentity {
+  creatorId: string;
+  resourceKind: ResourceKind;
+  resourceId: string;
 }
 
 export interface PlaybackAccessInput {
   viewerWallet: string | null;
+  /** Authoritative identity loaded from the playback resource table. */
+  resource: PlaybackResourceIdentity;
   policy: PlaybackAccessPolicy | null;
   channelGrants: readonly PlaybackChannelGrant[];
   contentEntitlements: readonly PlaybackContentEntitlement[];
@@ -56,18 +69,20 @@ const sameWallet = (left: string | null | undefined, right: string | null | unde
   /^0x[0-9a-f]{40}$/.test(normalize(left)) && normalize(left) === normalize(right);
 
 export function resolvePlaybackAccess(input: PlaybackAccessInput): AccessDecision {
+  const resource = input.resource;
+  const viewer = normalize(input.viewerWallet);
+  if (sameWallet(viewer, resource.creatorId)) return { allowed: true, reason: "creator_owner" };
+
   const policy = input.policy;
   if (!policy) return { allowed: false, reason: "access_policy_unavailable" };
-
-  const viewer = normalize(input.viewerWallet);
-  if (sameWallet(viewer, policy.creatorId)) return { allowed: true, reason: "creator_owner" };
+  if (!sameResource(policy, resource)) return { allowed: false, reason: "access_policy_mismatch" };
   if (policy.resolutionState === "active" && policy.policy === "public") {
     return { allowed: true, reason: "public_resource" };
   }
   if (input.dataAvailable === false) return { allowed: false, reason: "access_data_unavailable" };
 
   if (viewer && input.contentEntitlements.some((entitlement) =>
-    isExactEntitlement(entitlement, policy, viewer) || isPromisedReplayEntitlement(entitlement, policy, viewer)
+    isExactEntitlement(entitlement, resource, viewer) || isPromisedReplayEntitlement(entitlement, resource, viewer)
   )) {
     return { allowed: true, reason: "content_entitlement" };
   }
@@ -75,7 +90,7 @@ export function resolvePlaybackAccess(input: PlaybackAccessInput): AccessDecisio
   if (
     policy.resolutionState === "active" &&
     (policy.policy === "members_only" || policy.policy === "members_or_one_time") &&
-    input.channelGrants.some((grant) => isActiveChannelGrant(grant, policy.creatorId, viewer, input.now ?? Date.now()))
+    input.channelGrants.some((grant) => isActiveChannelGrant(grant, resource.creatorId, viewer, input.now ?? Date.now()))
   ) {
     return { allowed: true, reason: "active_channel_grant" };
   }
@@ -85,26 +100,35 @@ export function resolvePlaybackAccess(input: PlaybackAccessInput): AccessDecisio
 
 function isExactEntitlement(
   entitlement: PlaybackContentEntitlement,
-  policy: PlaybackAccessPolicy,
+  resource: PlaybackResourceIdentity,
   viewer: string,
 ) {
   return sameWallet(entitlement.buyerAddress, viewer)
-    && sameWallet(entitlement.creatorId, policy.creatorId)
-    && entitlement.resourceKind === policy.resourceKind
-    && entitlement.resourceId === policy.resourceId;
+    && sameWallet(entitlement.creatorId, resource.creatorId)
+    && entitlement.resourceKind === resource.resourceKind
+    && entitlement.resourceId === resource.resourceId;
 }
 
 function isPromisedReplayEntitlement(
   entitlement: PlaybackContentEntitlement,
-  policy: PlaybackAccessPolicy,
+  resource: PlaybackResourceIdentity,
   viewer: string,
 ) {
-  return policy.resourceKind === "vod"
+  return resource.resourceKind === "vod"
     && entitlement.resourceKind === "livestream"
     && entitlement.replayIncludedAtPurchase === true
-    && entitlement.currentCanonicalReplayId === policy.resourceId
+    && typeof entitlement.livestreamEventId === "string"
+    && entitlement.livestreamEventId.length > 0
+    && entitlement.livestreamEventId === entitlement.currentCanonicalReplayEventId
+    && entitlement.currentCanonicalReplayId === resource.resourceId
     && sameWallet(entitlement.buyerAddress, viewer)
-    && sameWallet(entitlement.creatorId, policy.creatorId);
+    && sameWallet(entitlement.creatorId, resource.creatorId);
+}
+
+function sameResource(policy: PlaybackAccessPolicy, resource: PlaybackResourceIdentity) {
+  return sameWallet(policy.creatorId, resource.creatorId)
+    && policy.resourceKind === resource.resourceKind
+    && policy.resourceId === resource.resourceId;
 }
 
 function isActiveChannelGrant(

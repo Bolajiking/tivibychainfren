@@ -42,6 +42,12 @@ test("wallets, money, plan terms, and scoped identities are constrained", async 
   assert.match(sql, /unique \(buyer_address, resource_kind, resource_id\)/i);
   assert.match(sql, /unique \(source_payment_id\)/i);
   assert.match(sql, /foreign key[\s\S]*\(creator_id, resource_kind, resource_id, source_offer_revision\)[\s\S]*references content_access_policies/i);
+  assert.match(sql, /livestream_event_id uuid/i);
+  assert.match(sql, /resource_kind = 'livestream' and livestream_event_id is not null/i);
+  assert.match(sql, /resource_kind = 'vod' and livestream_event_id is null/i);
+  assert.match(sql, /foreign key[\s\S]*\(creator_id, resource_kind, resource_id, source_offer_revision, livestream_event_id\)[\s\S]*references content_access_policies/i);
+  assert.match(sql, /content_access_policies_current_replay_lookup_idx[\s\S]*creator_id, canonical_replay_id, livestream_event_id[\s\S]*where resource_kind = 'livestream'[\s\S]*is_current[\s\S]*resolution_state = 'active'/i);
+  assert.match(sql, /new\.livestream_event_id is distinct from old\.livestream_event_id/i);
   assert.match(sql, /create trigger content_access_policy_revision_immutable/i);
   assert.match(sql, /before update or delete on content_access_policies/i);
   assert.match(sql, /tg_op = 'DELETE'[\s\S]*content access policy revisions are immutable/i);
@@ -65,6 +71,7 @@ test("migration backfills only proven access and quarantines ambiguity", async (
   assert.match(sql, /'legacy-subscription:' \|\| id::text/i);
   assert.match(sql, /legacy_tx_hash/i);
   assert.match(sql, /when (?:\w+\.)?view_mode = 'free' then 'public'/i);
+  assert.match(sql, /md5\('tivi-livestream-event:'[\s\S]*playback_id[\s\S]*::uuid/i);
   assert.match(sql, /when (?:\w+\.)?view_mode = 'one-time'[\s\S]*then 'one_time_only'/i);
   assert.match(sql, /one_time_price_usdc_units > 0/i);
   assert.match(sql, /ambiguous_resource_policy/i);
@@ -100,6 +107,8 @@ test("database checker proves migration, isolation, and rollback-only execution"
     "store entitlement isolation",
     "legacy reader preservation",
     "constraint definition",
+    "livestream event identity",
+    "current replay lookup index",
   ]) assert.match(check, new RegExp(proof, "i"));
   assert.match(check, /pg_constraint/i);
   assert.match(check, /pg_get_constraintdef/i);

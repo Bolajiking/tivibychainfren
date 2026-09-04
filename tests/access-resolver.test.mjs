@@ -12,16 +12,19 @@ const other = "0x3333333333333333333333333333333333333333";
 const now = Date.parse("2026-09-01T12:00:00.000Z");
 
 const policy = (value, overrides = {}) => ({ creatorId: creator, resourceKind: "vod", resourceId: "vod-1", policy: value, resolutionState: "active", ...overrides });
+const resource = (overrides = {}) => ({ creatorId: creator, resourceKind: "vod", resourceId: "vod-1", ...overrides });
 const grant = (overrides = {}) => ({ creatorId: creator, memberAddress: viewer, grantKind: "fixed_term", status: "active", startsAt: "2026-08-01T00:00:00.000Z", expiresAt: "2026-10-01T00:00:00.000Z", cancelledAt: null, ...overrides });
 const entitlement = (overrides = {}) => ({ creatorId: creator, buyerAddress: viewer, resourceKind: "vod", resourceId: "vod-1", ...overrides });
 
 function resolve(policyName, overrides = {}) {
-  return access.resolvePlaybackAccess({ viewerWallet: viewer, policy: policy(policyName), channelGrants: [], contentEntitlements: [], now, ...overrides });
+  return access.resolvePlaybackAccess({ viewerWallet: viewer, resource: resource(), policy: policy(policyName), channelGrants: [], contentEntitlements: [], now, ...overrides });
 }
 
 test("owner and public resources are admitted before paid access checks", () => {
   assert.deepEqual(resolve("members_only", { viewerWallet: creator }), { allowed: true, reason: "creator_owner" });
   assert.deepEqual(resolve("members_only", { viewerWallet: creator, dataAvailable: false }), { allowed: true, reason: "creator_owner" });
+  assert.deepEqual(resolve("members_only", { viewerWallet: creator, policy: null }), { allowed: true, reason: "creator_owner" });
+  assert.deepEqual(resolve("members_only", { viewerWallet: creator, policy: policy(null, { resolutionState: "legacy_only" }) }), { allowed: true, reason: "creator_owner" });
   assert.deepEqual(resolve("public", { viewerWallet: null }), { allowed: true, reason: "public_resource" });
 });
 
@@ -69,17 +72,32 @@ test("content entitlements remain exact to creator and resource kind", () => {
   assert.equal(resolve("one_time_only", { contentEntitlements: [entitlement({ resourceKind: "livestream" })] }).allowed, false);
 });
 
+test("a policy whose identity differs from the authoritative resource fails closed", () => {
+  for (const mismatchedPolicy of [
+    policy("public", { creatorId: other }),
+    policy("public", { resourceKind: "livestream" }),
+    policy("public", { resourceId: "vod-2" }),
+  ]) {
+    assert.deepEqual(resolve("public", { policy: mismatchedPolicy }), { allowed: false, reason: "access_policy_mismatch" });
+  }
+});
+
 test("only replay-included event tickets unlock the current canonical replay", () => {
-  const ticket = entitlement({ resourceKind: "livestream", resourceId: "event-1", replayIncludedAtPurchase: true, currentCanonicalReplayId: "vod-1" });
+  const ticket = entitlement({ resourceKind: "livestream", resourceId: "event-1", livestreamEventId: "11111111-1111-4111-8111-111111111111", currentCanonicalReplayEventId: "11111111-1111-4111-8111-111111111111", replayIncludedAtPurchase: true, currentCanonicalReplayId: "vod-1" });
   assert.equal(resolve("one_time_only", { contentEntitlements: [ticket] }).allowed, true);
   assert.equal(resolve("one_time_only", { contentEntitlements: [{ ...ticket, replayIncludedAtPurchase: false }] }).allowed, false);
   assert.equal(resolve("one_time_only", { contentEntitlements: [{ ...ticket, currentCanonicalReplayId: "vod-2" }] }).allowed, false);
+  assert.equal(resolve("one_time_only", { contentEntitlements: [{ ...ticket, currentCanonicalReplayEventId: "22222222-2222-4222-8222-222222222222" }] }).allowed, false);
 });
 
 test("canonical replay replacement revokes ticket access to the former replay only", () => {
-  const ticket = entitlement({ resourceKind: "livestream", resourceId: "event-1", replayIncludedAtPurchase: true, currentCanonicalReplayId: "vod-replacement" });
+  const ticket = entitlement({ resourceKind: "livestream", resourceId: "event-1", livestreamEventId: "11111111-1111-4111-8111-111111111111", currentCanonicalReplayEventId: "11111111-1111-4111-8111-111111111111", replayIncludedAtPurchase: true, currentCanonicalReplayId: "vod-replacement" });
   assert.equal(resolve("one_time_only", { contentEntitlements: [ticket] }).allowed, false);
-  assert.equal(resolve("one_time_only", { policy: policy("one_time_only", { resourceId: "vod-replacement" }), contentEntitlements: [ticket] }).allowed, true);
+  assert.equal(resolve("one_time_only", {
+    resource: resource({ resourceId: "vod-replacement" }),
+    policy: policy("one_time_only", { resourceId: "vod-replacement" }),
+    contentEntitlements: [ticket],
+  }).allowed, true);
 });
 
 test("unresolved policies preserve exact purchases but fail closed for everyone else", () => {
@@ -101,7 +119,11 @@ test("the playback repository and route are server-only, canonical-wallet, Store
   assert.match(route, /embeddedWalletAddress/);
   assert.match(auth, /embeddedWalletAddress/);
   assert.doesNotMatch(repository, /URLSearchParams|searchParams|get\(["']wallet/);
-  assert.match(repository, /if\s*\(error\)\s*return\s+["']new_reads["']/);
+  assert.doesNotMatch(repository, /if\s*\(error\)\s*return\s+["']new_reads["']/);
+  assert.match(repository, /available:\s*false/);
+  assert.match(repository, /knownPolicyLookup/);
+  assert.match(route, /featureState\.available/);
+  assert.match(route, /status:\s*503/);
   assert.match(route, /playbackAuthenticationMode/);
   assert.match(route, /authErrorStatus/);
 });

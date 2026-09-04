@@ -102,6 +102,7 @@ create table if not exists content_access_policies (
   amount_usdc_units bigint,
   includes_replay boolean,
   canonical_replay_id text,
+  livestream_event_id uuid,
   offer_revision bigint not null default 1 check (offer_revision > 0),
   is_current boolean not null default true,
   resolution_state text not null default 'active' check (resolution_state in ('active', 'legacy_only')),
@@ -119,10 +120,13 @@ create table if not exists content_access_policies (
       and amount_usdc_units is not null and amount_usdc_units > 0)
   ),
   constraint content_access_policies_replay check (
-    (resource_kind = 'vod' and includes_replay is null and canonical_replay_id is null)
-    or resource_kind = 'livestream'
+    (resource_kind = 'vod' and livestream_event_id is null
+      and includes_replay is null and canonical_replay_id is null)
+    or (resource_kind = 'livestream' and livestream_event_id is not null)
   ),
-  constraint content_access_policies_identity unique (creator_id, resource_kind, resource_id, offer_revision)
+  constraint content_access_policies_identity unique (creator_id, resource_kind, resource_id, offer_revision),
+  constraint content_access_policies_event_revision unique
+    (creator_id, resource_kind, resource_id, offer_revision, livestream_event_id)
 );
 
 create table if not exists content_entitlements (
@@ -143,13 +147,18 @@ create table if not exists content_entitlements (
     creator_id = lower(creator_id) and creator_id ~ '^0x[0-9a-f]{40}$'
   ),
   constraint content_entitlements_event_scope check (
-    livestream_event_id is null or resource_kind = 'livestream'
+    (resource_kind = 'livestream' and livestream_event_id is not null)
+    or (resource_kind = 'vod' and livestream_event_id is null)
   ),
   constraint content_entitlements_identity unique (buyer_address, resource_kind, resource_id),
   constraint content_entitlements_source_payment unique (source_payment_id),
   constraint content_entitlements_policy_revision foreign key
     (creator_id, resource_kind, resource_id, source_offer_revision)
-    references content_access_policies(creator_id, resource_kind, resource_id, offer_revision)
+    references content_access_policies(creator_id, resource_kind, resource_id, offer_revision),
+  constraint content_entitlements_livestream_event foreign key
+    (creator_id, resource_kind, resource_id, source_offer_revision, livestream_event_id)
+    references content_access_policies
+      (creator_id, resource_kind, resource_id, offer_revision, livestream_event_id)
 );
 
 create table if not exists access_migration_quarantine (
@@ -199,6 +208,10 @@ create index if not exists content_access_policies_creator_idx
   on content_access_policies(creator_id, resolution_state);
 create unique index if not exists content_access_policies_current_idx
   on content_access_policies(resource_kind, resource_id) where is_current;
+create index if not exists content_access_policies_current_replay_lookup_idx
+  on content_access_policies(creator_id, canonical_replay_id, livestream_event_id)
+  where resource_kind = 'livestream' and is_current and resolution_state = 'active'
+    and canonical_replay_id is not null;
 create index if not exists content_entitlements_creator_idx
   on content_entitlements(creator_id, buyer_address);
 create index if not exists content_entitlements_resource_idx
@@ -265,6 +278,7 @@ begin
     or new.amount_usdc_units is distinct from old.amount_usdc_units
     or new.includes_replay is distinct from old.includes_replay
     or new.canonical_replay_id is distinct from old.canonical_replay_id
+    or new.livestream_event_id is distinct from old.livestream_event_id
     or new.offer_revision is distinct from old.offer_revision
     or new.resolution_state is distinct from old.resolution_state
     or new.created_at is distinct from old.created_at then
@@ -418,14 +432,17 @@ with provable_membership_creators as (
 ), legacy_resources as (
   select 'livestream'::text as resource_kind, s.playback_id as resource_id,
     lower(trim(s.creator_id)) as creator_id, s.view_mode, s.amount,
-    s.one_time_price_usdc_units, s.record as includes_replay, s.created_at
+    s.one_time_price_usdc_units, s.record as includes_replay,
+    md5('tivi-livestream-event:' || lower(trim(s.creator_id)) || ':' || s.playback_id)::uuid
+      as livestream_event_id,
+    s.created_at
   from streams s
   join creators c on c.creator_id = lower(trim(s.creator_id))
     and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$'
   where lower(trim(s.creator_id)) ~ '^0x[0-9a-f]{40}$'
   union all
   select 'vod', v.playback_id, lower(trim(v.creator_id)), v.view_mode, v.amount,
-    v.one_time_price_usdc_units, null::boolean, v.created_at
+    v.one_time_price_usdc_units, null::boolean, null::uuid, v.created_at
   from videos v
   join creators c on c.creator_id = lower(trim(v.creator_id))
     and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$'
@@ -449,11 +466,12 @@ with provable_membership_creators as (
 )
 insert into content_access_policies (
   creator_id, resource_kind, resource_id, policy, amount_usdc_units,
-  includes_replay, offer_revision, is_current, resolution_state, created_at, updated_at
+  includes_replay, livestream_event_id, offer_revision, is_current, resolution_state, created_at, updated_at
 )
 select creator_id, resource_kind, resource_id, mapped_policy,
   case when mapped_policy = 'one_time_only' then one_time_price_usdc_units else null end,
   case when resource_kind = 'livestream' then includes_replay else null end,
+  livestream_event_id,
   1, true, case when mapped_policy is null then 'legacy_only' else 'active' end,
   created_at, created_at
 from classified
@@ -498,11 +516,11 @@ on conflict (source_table, source_key, reason) do nothing;
 -- resource. Normalize and deduplicate valid wallets; invent no channel access.
 insert into content_entitlements (
   buyer_address, creator_id, resource_kind, resource_id,
-  source_offer_revision, source_payment_id, settled_at, created_at
+  source_offer_revision, source_payment_id, livestream_event_id, settled_at, created_at
 )
 select lower(trim(paid.wallet)), p.creator_id, 'livestream', s.playback_id, p.offer_revision,
   'legacy-paid-user:' || md5('livestream' || chr(31) || s.playback_id || chr(31) || lower(trim(paid.wallet))),
-  s.created_at, s.created_at
+  p.livestream_event_id, s.created_at, s.created_at
 from streams s
 cross join lateral unnest(s.paid_users) as paid(wallet)
 join content_access_policies p on p.creator_id = lower(trim(s.creator_id))

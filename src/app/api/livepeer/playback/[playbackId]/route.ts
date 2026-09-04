@@ -37,7 +37,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   if (!resource) return NextResponse.json({ state: "not_found" }, { headers: noStore });
 
   const resourceKind = mode === "live" ? "livestream" : "vod";
-  const phase = await readAccessFeaturePhase();
+  const featureState = await readAccessFeaturePhase();
+  if (!featureState.available) {
+    return NextResponse.json(
+      { state: "processing", error: "playback_access_unavailable" },
+      { status: 503, headers: noStore },
+    );
+  }
+  const phase = featureState.phase;
   let accessSnapshot = await readPlaybackAccessSnapshot({
     creatorId: resource.creatorId,
     resourceKind,
@@ -76,6 +83,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
       resourceKind,
       resourceId: resource.playbackId,
       embeddedWalletAddress,
+      knownPolicyLookup: accessSnapshot.policyLookup,
     });
   }
   const subscriptions = embeddedWalletAddress
@@ -88,6 +96,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   });
   const newDecision = resolvePlaybackAccess({
     viewerWallet: embeddedWalletAddress,
+    resource: {
+      creatorId: resource.creatorId,
+      resourceKind,
+      resourceId: resource.playbackId,
+    },
     policy: accessSnapshot.policy,
     channelGrants: accessSnapshot.channelGrants,
     contentEntitlements: accessSnapshot.contentEntitlements,

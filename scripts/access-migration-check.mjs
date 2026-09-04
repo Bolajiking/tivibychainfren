@@ -231,6 +231,29 @@ BEGIN
   ) noncanonical_wallets;
   IF v_count <> 0 THEN RAISE EXCEPTION 'normalized wallet invariant failed: %', v_count; END IF;
 
+  -- Livestream event identity is mandatory and immutable across every policy
+  -- revision and ticket; VOD rows can never carry an event identity.
+  SELECT count(*) INTO v_count FROM (
+    SELECT id FROM content_access_policies
+    WHERE (resource_kind = 'livestream' AND livestream_event_id IS NULL)
+       OR (resource_kind = 'vod' AND livestream_event_id IS NOT NULL)
+    UNION ALL
+    SELECT id FROM content_entitlements
+    WHERE (resource_kind = 'livestream' AND livestream_event_id IS NULL)
+       OR (resource_kind = 'vod' AND livestream_event_id IS NOT NULL)
+    UNION ALL
+    SELECT e.id
+    FROM content_entitlements e
+    LEFT JOIN content_access_policies p
+      ON p.creator_id = e.creator_id
+      AND p.resource_kind = e.resource_kind
+      AND p.resource_id = e.resource_id
+      AND p.offer_revision = e.source_offer_revision
+      AND p.livestream_event_id = e.livestream_event_id
+    WHERE e.resource_kind = 'livestream' AND p.id IS NULL
+  ) invalid_livestream_event_identity;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'livestream event identity mismatch: %', v_count; END IF;
+
   SELECT count(*) INTO v_count
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public'
@@ -259,7 +282,8 @@ BEGIN
   SELECT count(*) INTO v_count FROM unnest(array[
     'channel_access_plans_creator_idx', 'channel_access_grants_member_idx',
     'channel_access_grants_current_identity_idx', 'channel_access_grants_plan_idx', 'content_access_policies_creator_idx',
-    'content_access_policies_current_idx', 'content_entitlements_policy_revision_idx',
+    'content_access_policies_current_idx', 'content_access_policies_current_replay_lookup_idx',
+    'content_entitlements_policy_revision_idx',
     'content_entitlements_creator_idx', 'content_entitlements_resource_idx',
     'access_migration_quarantine_status_idx'
   ]) expected_index(name)
@@ -284,12 +308,14 @@ BEGIN
     ('content_access_policies', 'content_access_policies_creator_wallet', 'c'),
     ('content_access_policies', 'content_access_policies_offer', 'c'),
     ('content_access_policies', 'content_access_policies_identity', 'u'),
+    ('content_access_policies', 'content_access_policies_event_revision', 'u'),
     ('content_entitlements', 'content_entitlements_buyer_wallet', 'c'),
     ('content_entitlements', 'content_entitlements_creator_wallet', 'c'),
     ('content_entitlements', 'content_entitlements_event_scope', 'c'),
     ('content_entitlements', 'content_entitlements_identity', 'u'),
     ('content_entitlements', 'content_entitlements_source_payment', 'u'),
-    ('content_entitlements', 'content_entitlements_policy_revision', 'f')
+    ('content_entitlements', 'content_entitlements_policy_revision', 'f'),
+    ('content_entitlements', 'content_entitlements_livestream_event', 'f')
   ) required(table_name, name, kind)
   LEFT JOIN pg_namespace ns ON ns.nspname = 'public'
   LEFT JOIN pg_class rel ON rel.relnamespace = ns.oid AND rel.relname = required.table_name
@@ -311,7 +337,9 @@ BEGIN
     ('content_entitlements', 'content_entitlements_buyer_wallet', '^0x[0-9a-f]{40}$'),
     ('content_entitlements', 'content_entitlements_creator_wallet', '^0x[0-9a-f]{40}$'),
     ('content_entitlements', 'content_entitlements_policy_revision',
-      'FOREIGN KEY (creator_id, resource_kind, resource_id, source_offer_revision)')
+      'FOREIGN KEY (creator_id, resource_kind, resource_id, source_offer_revision)'),
+    ('content_entitlements', 'content_entitlements_livestream_event',
+      'FOREIGN KEY (creator_id, resource_kind, resource_id, source_offer_revision, livestream_event_id)')
   ) required_definition(table_name, name, expected_fragment)
   LEFT JOIN pg_namespace ns ON ns.nspname = 'public'
   LEFT JOIN pg_class rel ON rel.relnamespace = ns.oid
@@ -366,6 +394,32 @@ BEGIN
            WHERE keys.attnum > 0) = ARRAY['creator_id', 'member_address']::text[]
   ) THEN
     RAISE EXCEPTION 'constraint definition missing one current channel relationship';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_namespace idx_ns ON idx_ns.oid = idx.relnamespace
+    JOIN pg_class rel ON rel.oid = i.indrelid
+    JOIN pg_namespace rel_ns ON rel_ns.oid = rel.relnamespace
+    WHERE idx_ns.nspname = 'public'
+      AND idx.relname = 'content_access_policies_current_replay_lookup_idx'
+      AND rel_ns.nspname = 'public'
+      AND rel.relname = 'content_access_policies'
+      AND i.indpred is not null
+      AND position('resource_kind' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('livestream' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('is_current' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('resolution_state' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('active' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('canonical_replay_id IS NOT NULL' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND (SELECT array_agg(a.attname::text ORDER BY keys.ordinality)
+           FROM unnest(i.indkey) WITH ORDINALITY keys(attnum, ordinality)
+           JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = keys.attnum
+           WHERE keys.attnum > 0) = ARRAY['creator_id', 'canonical_replay_id', 'livestream_event_id']::text[]
+  ) THEN
+    RAISE EXCEPTION 'current replay lookup index definition mismatch';
   END IF;
 
   -- Store entitlement isolation: content authorization has no Store identity or FK.
@@ -632,6 +686,20 @@ BEGIN
   SELECT count(*) INTO v_count FROM content_entitlements
     WHERE resource_id in ('access-ticket-live', 'access-ticket-vod');
   IF v_count <> 2 THEN RAISE EXCEPTION 'exact paid_users entitlement count mismatch: %', v_count; END IF;
+  IF NOT EXISTS (
+    SELECT 1
+    FROM content_entitlements e
+    JOIN content_access_policies p
+      ON p.creator_id = e.creator_id
+      AND p.resource_kind = e.resource_kind
+      AND p.resource_id = e.resource_id
+      AND p.offer_revision = e.source_offer_revision
+      AND p.livestream_event_id = e.livestream_event_id
+    WHERE e.resource_id = 'access-ticket-live'
+      AND e.livestream_event_id = md5(
+        'tivi-livestream-event:' || e.creator_id || ':' || e.resource_id
+      )::uuid
+  ) THEN RAISE EXCEPTION 'livestream event identity fixture mismatch'; END IF;
   IF (SELECT count(*) FROM content_entitlements
       WHERE resource_id = 'access-ticket-vod'
         AND buyer_address = '0x00000000000000000000000000000000000000f4') <> 1 THEN
@@ -731,6 +799,19 @@ BEGIN
       '0x00000000000000000000000000000000000000a1', 'vod', 'missing-policy', 1, 'missing-policy-payment', now()
     );
     RAISE EXCEPTION 'entitlement without exact policy unexpectedly succeeded';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO content_entitlements (
+      buyer_address, creator_id, resource_kind, resource_id, source_offer_revision,
+      source_payment_id, livestream_event_id, settled_at
+    ) VALUES (
+      '0x00000000000000000000000000000000000000f9',
+      '0x00000000000000000000000000000000000000a1',
+      'livestream', 'access-ticket-live', 1, 'wrong-event-payment',
+      '22222222-2222-4222-8222-222222222222', now()
+    );
+    RAISE EXCEPTION 'entitlement with wrong livestream event unexpectedly succeeded';
   EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
 END
