@@ -87,7 +87,6 @@ create table if not exists channel_access_grants (
     (grant_kind in ('fixed_term', 'recurring_term') and paid_through is not null
       and expires_at is not null and paid_through = expires_at and expires_at > starts_at)
   ),
-  constraint channel_access_grants_identity unique (creator_id, member_address),
   constraint channel_access_grants_source_payment unique (source_payment_id),
   constraint channel_access_grants_plan_revision foreign key
     (creator_id, source_plan_id, source_plan_revision)
@@ -187,6 +186,13 @@ create index if not exists channel_access_plans_creator_idx
   on channel_access_plans(creator_id, status);
 create index if not exists channel_access_grants_member_idx
   on channel_access_grants(member_address, status, expires_at);
+-- Preserve expired/cancelled history while allowing only one access-bearing
+-- relationship for a creator/member pair at a time.
+alter table channel_access_grants
+  drop constraint if exists channel_access_grants_identity;
+create unique index if not exists channel_access_grants_current_identity_idx
+  on channel_access_grants(creator_id, member_address)
+  where status in ('scheduled', 'active', 'grace');
 create index if not exists channel_access_grants_plan_idx
   on channel_access_grants(creator_id, source_plan_id, source_plan_revision);
 create index if not exists content_access_policies_creator_idx
@@ -201,6 +207,46 @@ create index if not exists content_entitlements_policy_revision_idx
   on content_entitlements(creator_id, resource_kind, resource_id, source_offer_revision);
 create index if not exists access_migration_quarantine_status_idx
   on access_migration_quarantine(status, reason);
+
+create or replace function protect_published_channel_access_plan_revision()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.published_at is not null then
+      raise exception 'channel access plan revisions are immutable';
+    end if;
+    return old;
+  end if;
+  if old.published_at is not null and (
+    new.id is distinct from old.id
+    or new.plan_id is distinct from old.plan_id
+    or new.revision is distinct from old.revision
+    or new.creator_id is distinct from old.creator_id
+    or new.name is distinct from old.name
+    or new.description is distinct from old.description
+    or new.billing_kind is distinct from old.billing_kind
+    or new.duration_kind is distinct from old.duration_kind
+    or new.duration_days is distinct from old.duration_days
+    or new.recurring_interval is distinct from old.recurring_interval
+    or new.amount_usdc_units is distinct from old.amount_usdc_units
+    or new.payout_recipient is distinct from old.payout_recipient
+    or new.published_at is distinct from old.published_at
+    or new.created_at is distinct from old.created_at
+  ) then
+    raise exception 'channel access plan revisions are immutable';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists channel_access_plan_revision_immutable on channel_access_plans;
+create trigger channel_access_plan_revision_immutable
+before update or delete on channel_access_plans
+for each row execute function protect_published_channel_access_plan_revision();
+revoke all on function protect_published_channel_access_plan_revision() from public, anon, authenticated;
+grant execute on function protect_published_channel_access_plan_revision() to service_role;
 
 create or replace function protect_content_access_policy_revision()
 returns trigger
@@ -417,20 +463,20 @@ on conflict (creator_id, resource_kind, resource_id, offer_revision) do nothing;
 -- on the legacy resolver and are visible for manual repair.
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
 select 'streams', s.playback_id,
-  case when lower(trim(s.creator_id)) !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
+  case when coalesce(lower(trim(s.creator_id)), '') !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
   jsonb_build_object('resource_kind', 'livestream', 'creator_fingerprint', md5(coalesce(s.creator_id, '<null>')))
 from streams s
-where lower(trim(s.creator_id)) !~ '^0x[0-9a-f]{40}$'
+where coalesce(lower(trim(s.creator_id)), '') !~ '^0x[0-9a-f]{40}$'
    or not exists (select 1 from creators c where c.creator_id = lower(trim(s.creator_id))
      and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
 on conflict (source_table, source_key, reason) do nothing;
 
 insert into access_migration_quarantine (source_table, source_key, reason, source_snapshot)
 select 'videos', v.playback_id,
-  case when lower(trim(v.creator_id)) !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
+  case when coalesce(lower(trim(v.creator_id)), '') !~ '^0x[0-9a-f]{40}$' then 'invalid_wallet_identity' else 'orphan_creator' end,
   jsonb_build_object('resource_kind', 'vod', 'creator_fingerprint', md5(coalesce(v.creator_id, '<null>')))
 from videos v
-where lower(trim(v.creator_id)) !~ '^0x[0-9a-f]{40}$'
+where coalesce(lower(trim(v.creator_id)), '') !~ '^0x[0-9a-f]{40}$'
    or not exists (select 1 from creators c where c.creator_id = lower(trim(v.creator_id))
      and c.creator_id = lower(c.creator_id) and c.creator_id ~ '^0x[0-9a-f]{40}$')
 on conflict (source_table, source_key, reason) do nothing;

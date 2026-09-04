@@ -66,6 +66,7 @@ BEGIN
 
   SELECT count(*) INTO v_count FROM (
     SELECT creator_id, member_address FROM channel_access_grants
+    WHERE status in ('scheduled', 'active', 'grace')
     GROUP BY creator_id, member_address HAVING count(*) > 1
   ) duplicate_channel_relationships;
   IF v_count <> 0 THEN RAISE EXCEPTION 'duplicate channel relationships: %', v_count; END IF;
@@ -257,7 +258,7 @@ BEGIN
 
   SELECT count(*) INTO v_count FROM unnest(array[
     'channel_access_plans_creator_idx', 'channel_access_grants_member_idx',
-    'channel_access_grants_plan_idx', 'content_access_policies_creator_idx',
+    'channel_access_grants_current_identity_idx', 'channel_access_grants_plan_idx', 'content_access_policies_creator_idx',
     'content_access_policies_current_idx', 'content_entitlements_policy_revision_idx',
     'content_entitlements_creator_idx', 'content_entitlements_resource_idx',
     'access_migration_quarantine_status_idx'
@@ -278,7 +279,6 @@ BEGIN
     ('channel_access_grants', 'channel_access_grants_member_wallet', 'c'),
     ('channel_access_grants', 'channel_access_grants_source', 'c'),
     ('channel_access_grants', 'channel_access_grants_term', 'c'),
-    ('channel_access_grants', 'channel_access_grants_identity', 'u'),
     ('channel_access_grants', 'channel_access_grants_source_payment', 'u'),
     ('channel_access_grants', 'channel_access_grants_plan_revision', 'f'),
     ('content_access_policies', 'content_access_policies_creator_wallet', 'c'),
@@ -321,9 +321,51 @@ BEGIN
   WHERE c.oid IS NULL
     OR position(required_definition.expected_fragment in pg_get_constraintdef(c.oid)) = 0;
   IF v_count <> 0 THEN RAISE EXCEPTION 'constraint definition does not enforce exact scope: %', v_count; END IF;
-  IF position('(resource_kind, resource_id) WHERE is_current' in
-      pg_get_indexdef('content_access_policies_current_idx'::regclass)) = 0 THEN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_namespace idx_ns ON idx_ns.oid = idx.relnamespace
+    JOIN pg_class rel ON rel.oid = i.indrelid
+    JOIN pg_namespace rel_ns ON rel_ns.oid = rel.relnamespace
+    WHERE idx_ns.nspname = 'public'
+      AND idx.relname = 'content_access_policies_current_idx'
+      AND rel_ns.nspname = 'public'
+      AND rel.relname = 'content_access_policies'
+      AND i.indisunique
+      AND i.indpred is not null
+      AND pg_get_expr(i.indpred, i.indrelid) = 'is_current'
+      AND (SELECT array_agg(a.attname::text ORDER BY keys.ordinality)
+           FROM unnest(i.indkey) WITH ORDINALITY keys(attnum, ordinality)
+           JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = keys.attnum
+           WHERE keys.attnum > 0) = ARRAY['resource_kind', 'resource_id']::text[]
+  ) THEN
     RAISE EXCEPTION 'constraint definition missing one current policy revision';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_namespace idx_ns ON idx_ns.oid = idx.relnamespace
+    JOIN pg_class rel ON rel.oid = i.indrelid
+    JOIN pg_namespace rel_ns ON rel_ns.oid = rel.relnamespace
+    WHERE idx_ns.nspname = 'public'
+      AND idx.relname = 'channel_access_grants_current_identity_idx'
+      AND rel_ns.nspname = 'public'
+      AND rel.relname = 'channel_access_grants'
+      AND i.indisunique
+      AND i.indpred is not null
+      AND position('status' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('scheduled' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('active' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('grace' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND (SELECT array_agg(a.attname::text ORDER BY keys.ordinality)
+           FROM unnest(i.indkey) WITH ORDINALITY keys(attnum, ordinality)
+           JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = keys.attnum
+           WHERE keys.attnum > 0) = ARRAY['creator_id', 'member_address']::text[]
+  ) THEN
+    RAISE EXCEPTION 'constraint definition missing one current channel relationship';
   END IF;
 
   -- Store entitlement isolation: content authorization has no Store identity or FK.
@@ -354,6 +396,37 @@ BEGIN
       AND phase in ('compare', 'new_reads', 'legacy_rollback_closed')) <> 1 THEN
     RAISE EXCEPTION 'unexpected access feature phase';
   END IF;
+
+  -- Resource creator quarantine parity: every resource excluded because its
+  -- creator is malformed or absent has the exact review record it requires.
+  WITH resource_sources AS (
+    SELECT 'streams'::text source_table, s.playback_id source_key,
+      lower(trim(s.creator_id)) normalized_creator
+    FROM streams s
+    UNION ALL
+    SELECT 'videos', v.playback_id, lower(trim(v.creator_id))
+    FROM videos v
+  ), expected AS (
+    SELECT r.*,
+      case when coalesce(r.normalized_creator, '') !~ '^0x[0-9a-f]{40}$'
+        then 'invalid_wallet_identity' else 'orphan_creator' end reason
+    FROM resource_sources r
+    WHERE coalesce(r.normalized_creator, '') !~ '^0x[0-9a-f]{40}$'
+      OR NOT EXISTS (
+        SELECT 1 FROM creators c
+        WHERE c.creator_id = r.normalized_creator
+          AND c.creator_id = lower(c.creator_id)
+          AND c.creator_id ~ '^0x[0-9a-f]{40}$'
+      )
+  )
+  SELECT count(*) INTO v_count
+  FROM expected e
+  LEFT JOIN access_migration_quarantine q
+    ON q.source_table = e.source_table
+    AND q.source_key = e.source_key
+    AND q.reason = e.reason
+  WHERE q.id is null;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'resource creator quarantine parity mismatch: %', v_count; END IF;
 
   SELECT count(*) INTO v_count
   FROM content_access_policies p
@@ -464,6 +537,28 @@ ${accessMigration}
 ${accessMigration}
 -- A wrong-table constraint-name fixture must not affect exact definition proof.
 ALTER TABLE channel_follows ADD CONSTRAINT content_access_policies_creator_wallet CHECK (true);
+-- Published plan revision immutability fixture and historical-grant coexistence.
+INSERT INTO channel_access_plans (
+  plan_id, revision, creator_id, name, status, billing_kind, duration_kind,
+  amount_usdc_units, payout_recipient, published_at
+) VALUES (
+  '00000000-0000-0000-0000-000000000001', 1,
+  '0x00000000000000000000000000000000000000a1', 'Fixture plan', 'active',
+  'one_time', 'permanent', 1000000,
+  '0x00000000000000000000000000000000000000a1', now()
+);
+INSERT INTO channel_access_grants (
+  creator_id, member_address, source_plan_id, source_plan_revision,
+  source_payment_id, grant_kind, starts_at, status
+) VALUES
+  ('0x00000000000000000000000000000000000000a1',
+   '0x00000000000000000000000000000000000000f9',
+   '00000000-0000-0000-0000-000000000001', 1, 'historical-grant-payment',
+   'permanent', now() - interval '1 year', 'expired'),
+  ('0x00000000000000000000000000000000000000a1',
+   '0x00000000000000000000000000000000000000f9',
+   '00000000-0000-0000-0000-000000000001', 1, 'current-grant-payment',
+   'permanent', now(), 'active');
 GRANT SELECT ON channel_follows TO PUBLIC;
 DO $public_privilege_probe$
 DECLARE v_count bigint;
@@ -552,6 +647,44 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM access_migration_quarantine WHERE reason = 'invalid_paid_user_wallet' AND source_table = 'videos') THEN
     RAISE EXCEPTION 'invalid paid user quarantine missing';
+  END IF;
+  IF (SELECT count(*) FROM channel_access_grants
+      WHERE creator_id = '0x00000000000000000000000000000000000000a1'
+        AND member_address = '0x00000000000000000000000000000000000000f9') <> 2 THEN
+    RAISE EXCEPTION 'historical and current grants did not coexist';
+  END IF;
+  BEGIN
+    INSERT INTO channel_access_grants (
+      creator_id, member_address, source_plan_id, source_plan_revision,
+      source_payment_id, grant_kind, starts_at, status
+    ) VALUES (
+      '0x00000000000000000000000000000000000000a1',
+      '0x00000000000000000000000000000000000000f9',
+      '00000000-0000-0000-0000-000000000001', 1, 'duplicate-current-grant-payment',
+      'permanent', now(), 'grace'
+    );
+    RAISE EXCEPTION 'second access-bearing relationship unexpectedly succeeded';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE channel_access_plans SET amount_usdc_units = 2000000
+      WHERE plan_id = '00000000-0000-0000-0000-000000000001';
+    RAISE EXCEPTION 'published plan revision mutation unexpectedly succeeded';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'channel access plan revisions are immutable' THEN RAISE; END IF;
+  END;
+  BEGIN
+    DELETE FROM channel_access_plans
+      WHERE plan_id = '00000000-0000-0000-0000-000000000001';
+    RAISE EXCEPTION 'published plan revision delete unexpectedly succeeded';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'channel access plan revisions are immutable' THEN RAISE; END IF;
+  END;
+  UPDATE channel_access_plans SET status = 'archived', updated_at = now()
+    WHERE plan_id = '00000000-0000-0000-0000-000000000001';
+  IF (SELECT status FROM channel_access_plans
+      WHERE plan_id = '00000000-0000-0000-0000-000000000001') <> 'archived' THEN
+    RAISE EXCEPTION 'published plan lifecycle update was blocked';
   END IF;
   BEGIN
     INSERT INTO channel_follows (creator_id, follower_address)

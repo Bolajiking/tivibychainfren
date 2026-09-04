@@ -35,7 +35,8 @@ test("wallets, money, plan terms, and scoped identities are constrained", async 
   assert.match(sql, /billing_kind = 'recurring'[\s\S]*duration_kind is null[\s\S]*recurring_interval in \('monthly', 'annual'\)/i);
   assert.match(sql, /unique \(creator_id, follower_address\)/i);
   assert.match(sql, /unique \(plan_id, revision\)/i);
-  assert.match(sql, /unique \(creator_id, member_address\)/i);
+  assert.match(sql, /create unique index[\s\S]*channel_access_grants_current_identity_idx[\s\S]*\(creator_id, member_address\)[\s\S]*where status in \('scheduled', 'active', 'grace'\)/i);
+  assert.doesNotMatch(sql, /constraint channel_access_grants_identity unique \(creator_id, member_address\)/i);
   assert.match(sql, /unique \(creator_id, resource_kind, resource_id, offer_revision\)/i);
   assert.match(sql, /unique index[\s\S]*\(resource_kind, resource_id\)[\s\S]*where is_current/i);
   assert.match(sql, /unique \(buyer_address, resource_kind, resource_id\)/i);
@@ -44,6 +45,8 @@ test("wallets, money, plan terms, and scoped identities are constrained", async 
   assert.match(sql, /create trigger content_access_policy_revision_immutable/i);
   assert.match(sql, /before update or delete on content_access_policies/i);
   assert.match(sql, /tg_op = 'DELETE'[\s\S]*content access policy revisions are immutable/i);
+  assert.match(sql, /protect_published_channel_access_plan_revision/i);
+  assert.match(sql, /old\.published_at is not null[\s\S]*channel access plan revisions are immutable/i);
 });
 
 test("migration backfills only proven access and quarantines ambiguity", async () => {
@@ -87,6 +90,7 @@ test("database checker proves migration, isolation, and rollback-only execution"
     "superseded legacy grant quarantine count",
     "source payment collision parity",
     "invalid wallet quarantine count",
+    "resource creator quarantine parity",
     "duplicate follows",
     "duplicate channel relationships",
     "duplicate source payments",
@@ -110,6 +114,8 @@ test("database checker proves migration, isolation, and rollback-only execution"
     check.indexOf("content_access_policies_current_idx"),
   );
   assert.doesNotMatch(definitionProof, /rel\.relname in\s*\(/i);
+  assert.match(check, /content_access_policies_current_idx[\s\S]*indrelid[\s\S]*content_access_policies[\s\S]*indisunique[\s\S]*indpred/i);
+  assert.match(check, /published plan revision immutability fixture/i);
   assert.match(check, /acl\.grantee = 0[\s\S]*PUBLIC/i);
   assert.match(check, /phase[\s\S]*in \('compare', 'new_reads', 'legacy_rollback_closed'\)/i);
   const liveInvariant = check.slice(check.indexOf("const invariantSql"), check.indexOf("let sql;"));
