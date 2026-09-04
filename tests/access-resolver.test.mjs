@@ -102,6 +102,8 @@ test("the playback repository and route are server-only, canonical-wallet, Store
   assert.match(auth, /embeddedWalletAddress/);
   assert.doesNotMatch(repository, /URLSearchParams|searchParams|get\(["']wallet/);
   assert.match(repository, /if\s*\(error\)\s*return\s+["']new_reads["']/);
+  assert.match(route, /playbackAuthenticationMode/);
+  assert.match(route, /authErrorStatus/);
 });
 
 test("comparison mode keeps the patched legacy decision and new-read mode fails closed", () => {
@@ -109,6 +111,45 @@ test("comparison mode keeps the patched legacy decision and new-read mode fails 
   assert.equal(access.choosePlaybackDecision({ phase: "compare", legacyAllowed: false, newDecision: { allowed: true, reason: "content_entitlement" } }), false);
   assert.equal(access.choosePlaybackDecision({ phase: "new_reads", legacyAllowed: true, newDecision: { allowed: false, reason: "access_data_unavailable" } }), false);
   assert.equal(access.choosePlaybackDecision({ phase: "legacy_rollback_closed", legacyAllowed: true, newDecision: { allowed: false, reason: "access_required" } }), false);
+});
+
+test("comparison authentication is optional on legacy-public playback and deferred on legacy-protected playback", () => {
+  assert.equal(access.playbackAuthenticationMode({ phase: "compare", legacyRequiresAuth: false, newPolicyIsPublic: false, hasAuthorizationHeader: false }), "none");
+  assert.equal(access.playbackAuthenticationMode({ phase: "compare", legacyRequiresAuth: false, newPolicyIsPublic: false, hasAuthorizationHeader: true }), "optional");
+  assert.equal(access.playbackAuthenticationMode({ phase: "compare", legacyRequiresAuth: true, newPolicyIsPublic: true, hasAuthorizationHeader: false }), "required_after_comparison");
+  assert.equal(access.playbackAuthenticationMode({ phase: "new_reads", legacyRequiresAuth: false, newPolicyIsPublic: true, hasAuthorizationHeader: true }), "none");
+  assert.equal(access.playbackAuthenticationMode({ phase: "new_reads", legacyRequiresAuth: false, newPolicyIsPublic: false, hasAuthorizationHeader: false }), "required");
+  assert.equal(access.playbackAuthenticationFailureStatus({ mode: "required_after_comparison", authErrorStatus: null }), 401);
+  assert.equal(access.playbackAuthenticationFailureStatus({ mode: "required_after_comparison", authErrorStatus: 503 }), 503);
+  assert.equal(access.playbackAuthenticationFailureStatus({ mode: "optional", authErrorStatus: 401 }), null);
+});
+
+test("the full role by policy matrix keeps every entitlement in its intended scope", () => {
+  const policies = ["public", "members_only", "one_time_only", "members_or_one_time"];
+  const protectedExpected = (member, buyer) => ({ public: true, members_only: member || buyer, one_time_only: buyer, members_or_one_time: member || buyer });
+  const roles = [
+    { name: "owner", viewerWallet: creator, expected: { public: true, members_only: true, one_time_only: true, members_or_one_time: true } },
+    { name: "visitor", viewerWallet: null, expected: protectedExpected(false, false) },
+    { name: "follower", follows: [viewer], expected: protectedExpected(false, false) },
+    { name: "permanent member", channelGrants: [grant({ grantKind: "permanent", expiresAt: null })], expected: protectedExpected(true, false) },
+    { name: "fixed member", channelGrants: [grant()], expected: protectedExpected(true, false) },
+    { name: "recurring member", channelGrants: [grant({ grantKind: "recurring_term" })], expected: protectedExpected(true, false) },
+    { name: "recurring grace", channelGrants: [grant({ grantKind: "recurring_term", status: "grace" })], expected: protectedExpected(true, false) },
+    { name: "cancelled at period end", channelGrants: [grant({ grantKind: "recurring_term", cancelledAt: "2026-08-20T00:00:00.000Z" })], expected: protectedExpected(true, false) },
+    { name: "expired fixed", channelGrants: [grant({ expiresAt: "2026-08-20T00:00:00.000Z" })], expected: protectedExpected(false, false) },
+    { name: "expired recurring", channelGrants: [grant({ grantKind: "recurring_term", status: "expired" })], expected: protectedExpected(false, false) },
+    { name: "scheduled member", channelGrants: [grant({ status: "scheduled" })], expected: protectedExpected(false, false) },
+    { name: "cancelled member", channelGrants: [grant({ status: "cancelled" })], expected: protectedExpected(false, false) },
+    { name: "exact content buyer", contentEntitlements: [entitlement()], expected: protectedExpected(false, true) },
+    { name: "other-content buyer", contentEntitlements: [entitlement({ resourceId: "vod-2" })], expected: protectedExpected(false, false) },
+    { name: "Store buyer", storeEntitlements: [viewer], expected: protectedExpected(false, false) },
+  ];
+
+  for (const role of roles) {
+    for (const policyName of policies) {
+      assert.equal(resolve(policyName, role).allowed, role.expected[policyName], `${role.name} against ${policyName}`);
+    }
+  }
 });
 
 test("canonical playback identity resolves only the Privy embedded wallet", () => {

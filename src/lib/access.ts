@@ -1,7 +1,17 @@
 import type { Stream, Video } from "@/lib/types";
 
-export { choosePlaybackDecision, resolvePlaybackAccess } from "@/lib/access-resolver";
-export type { AccessDecision, AccessDecisionReason, AccessFeaturePhase } from "@/lib/access-resolver";
+export {
+  choosePlaybackDecision,
+  playbackAuthenticationFailureStatus,
+  playbackAuthenticationMode,
+  resolvePlaybackAccess,
+} from "@/lib/access-resolver";
+export type {
+  AccessDecision,
+  AccessDecisionReason,
+  AccessFeaturePhase,
+  PlaybackAuthenticationMode,
+} from "@/lib/access-resolver";
 
 /** Normalize an EVM address to the canonical lowercase ownership key. */
 export const normalizeAddress = (v: string | null | undefined) => (v ?? "").trim().toLowerCase();

@@ -8,7 +8,12 @@ import {
   requiresPlaybackAuthentication,
   type PlaybackSubscription,
 } from "@/lib/access";
-import { choosePlaybackDecision, resolvePlaybackAccess } from "@/lib/access-resolver";
+import {
+  choosePlaybackDecision,
+  playbackAuthenticationFailureStatus,
+  playbackAuthenticationMode,
+  resolvePlaybackAccess,
+} from "@/lib/access-resolver";
 import { readAccessFeaturePhase, readPlaybackAccessSnapshot } from "@/lib/access-repository";
 import { requirePrivyUser, PrivyAuthError } from "@/lib/auth/server";
 import { config } from "@/lib/config";
@@ -43,15 +48,24 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
   const newPolicyIsPublic = accessSnapshot.dataAvailable
     && accessSnapshot.policy?.resolutionState === "active"
     && accessSnapshot.policy.policy === "public";
-  const needsAuthentication = phase === "compare"
-    ? requiresPlaybackAuthentication(resource.viewMode)
-    : !newPolicyIsPublic;
-  if (needsAuthentication) {
+  const authMode = playbackAuthenticationMode({
+    phase,
+    legacyRequiresAuth: requiresPlaybackAuthentication(resource.viewMode),
+    newPolicyIsPublic,
+    hasAuthorizationHeader: req.headers.has("authorization"),
+  });
+  let authErrorStatus: number | null = null;
+  if (authMode !== "none") {
     try {
       viewer = await requirePrivyUser(req);
     } catch (error) {
-      const status = error instanceof PrivyAuthError ? error.status : 401;
-      return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status, headers: noStore });
+      authErrorStatus = error instanceof PrivyAuthError ? error.status : 401;
+      if (authMode === "required") {
+        return NextResponse.json(
+          { state: "denied", error: "playback_access_denied" },
+          { status: authErrorStatus, headers: noStore },
+        );
+      }
     }
   }
 
@@ -85,6 +99,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
       legacyAllowed,
       newAllowed: newDecision.allowed,
     });
+  }
+  const deferredAuthFailureStatus = viewer
+    ? null
+    : playbackAuthenticationFailureStatus({ mode: authMode, authErrorStatus });
+  if (deferredAuthFailureStatus !== null) {
+    return NextResponse.json(
+      { state: "denied", error: "playback_access_denied" },
+      { status: deferredAuthFailureStatus, headers: noStore },
+    );
   }
   if (!choosePlaybackDecision({ phase, legacyAllowed, newDecision })) {
     return NextResponse.json({ state: "denied", error: "playback_access_denied" }, { status: 403, headers: noStore });

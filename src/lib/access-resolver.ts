@@ -11,6 +11,7 @@ export type AccessDecisionReason =
   | "access_data_unavailable";
 
 export type AccessDecision = { allowed: boolean; reason: AccessDecisionReason };
+export type PlaybackAuthenticationMode = "none" | "optional" | "required" | "required_after_comparison";
 
 export interface PlaybackAccessPolicy {
   creatorId: string;
@@ -128,4 +129,27 @@ export function choosePlaybackDecision(input: {
   newDecision: AccessDecision;
 }): boolean {
   return input.phase === "compare" ? input.legacyAllowed : input.newDecision.allowed;
+}
+
+/** Decide whether auth can be attempted without changing the active resolver's semantics. */
+export function playbackAuthenticationMode(input: {
+  phase: AccessFeaturePhase;
+  legacyRequiresAuth: boolean;
+  newPolicyIsPublic: boolean;
+  hasAuthorizationHeader: boolean;
+}): PlaybackAuthenticationMode {
+  if (input.phase === "compare") {
+    if (input.legacyRequiresAuth) return "required_after_comparison";
+    return input.hasAuthorizationHeader ? "optional" : "none";
+  }
+  return input.newPolicyIsPublic ? "none" : "required";
+}
+
+/** A compare-mode required-auth error is returned only after both decisions exist. */
+export function playbackAuthenticationFailureStatus(input: {
+  mode: PlaybackAuthenticationMode;
+  authErrorStatus: number | null;
+}): number | null {
+  if (input.mode !== "required" && input.mode !== "required_after_comparison") return null;
+  return input.authErrorStatus ?? 401;
 }
