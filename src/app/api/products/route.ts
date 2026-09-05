@@ -53,12 +53,8 @@ export async function POST(req: Request) {
     playbackId: stream.data.playback_id,
   });
   if (!parsed.ok) return bad(parsed.error);
-
-  const privateResource = parsed.value.resource
-    ? await resolveOwnedResource(db, owner.walletAddress, parsed.value.resource)
-    : null;
-  if (parsed.value.resource && !privateResource) {
-    return NextResponse.json({ ok: false, error: "resource_not_found" }, { status: 404 });
+  if (parsed.value.digitalResource?.kind === "download" && !parsed.value.digitalResource.reference.startsWith(`digital-products/${owner.walletAddress}/`)) {
+    return bad("digital_resource_not_owned");
   }
 
   const row = creatorProductToRow(parsed.value, `prod-${randomUUID()}`);
@@ -67,9 +63,9 @@ export async function POST(req: Request) {
     p_creator_id: owner.walletAddress,
     p_product_id: row.id,
     p_product: row,
-    p_resource_action: privateResource ? "set" : "preserve",
-    p_resource_kind: privateResource?.resource_kind ?? null,
-    p_resource_reference: privateResource?.resource_reference ?? null,
+    p_resource_action: parsed.value.digitalResource ? "set" : "preserve",
+    p_resource_kind: parsed.value.digitalResource?.kind ?? null,
+    p_resource_reference: parsed.value.digitalResource?.reference ?? null,
   });
   if (error) return NextResponse.json({ ok: false, error: "product_write_failed" }, { status: 500 });
 
@@ -89,23 +85,10 @@ function mockProduct(row: ReturnType<typeof creatorProductToRow>) {
     imageUrl: row.image_url ?? undefined,
     productType: row.product_type,
     inventory: row.inventory == null ? null : Number(row.inventory),
-    subsOnly: row.subs_only,
     fulfillmentKind: row.fulfillment_kind,
     allowRepeatPurchase: row.allow_repeat_purchase,
     status: row.status,
   };
-}
-
-async function resolveOwnedResource(
-  db: NonNullable<ReturnType<typeof supabaseAdmin>>,
-  creatorId: string,
-  resource: { kind: "stream" | "video"; playbackId: string },
-): Promise<{ resource_kind: "live" | "download"; resource_reference: string } | null> {
-  const table = resource.kind === "stream" ? "streams" : "videos";
-  const { data } = await db.from(table).select("playback_id").eq("playback_id", resource.playbackId).eq("creator_id", creatorId).maybeSingle();
-  if (!data?.playback_id) return null;
-  // Store only the server-confirmed, owner-scoped identifier in the protected table.
-  return { resource_kind: resource.kind === "stream" ? "live" : "download", resource_reference: data.playback_id };
 }
 
 function bad(error: string) {

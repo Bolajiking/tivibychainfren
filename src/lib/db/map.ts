@@ -82,7 +82,7 @@ export interface ProductRow {
 }
 
 /** Safe columns for every public product read. Never add protected references here. */
-export const PUBLIC_PRODUCT_COLUMNS = "id,playback_id,creator_id,name,description,price,image_color,image_url,product_type,fulfillment_kind,inventory,subs_only,allow_repeat_purchase,status";
+export const PUBLIC_PRODUCT_COLUMNS = "id,playback_id,creator_id,name,description,price,image_color,image_url,product_type,fulfillment_kind,inventory,allow_repeat_purchase,status";
 export const PUBLIC_FEATURED_PRODUCT_COLUMNS = `playback_id,product_id,creator_id,sort_order,is_highlighted,product:products(${PUBLIC_PRODUCT_COLUMNS})`;
 
 export interface FeaturedProductRow {
@@ -223,7 +223,6 @@ export function rowToProduct(r: ProductRow): Product {
     imageUrl: r.image_url ?? undefined,
     productType: r.product_type as ProductType,
     inventory: r.inventory == null ? null : num(r.inventory),
-    subsOnly: r.subs_only ?? undefined,
     fulfillmentKind: r.fulfillment_kind ?? undefined,
     allowRepeatPurchase: r.allow_repeat_purchase ?? false,
     status: r.status as ProductStatus,

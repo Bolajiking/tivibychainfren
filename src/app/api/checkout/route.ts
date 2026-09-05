@@ -22,7 +22,7 @@ export async function POST(req: Request) {
 
   if (MOCK_MODE) {
     const product = products.find((candidate) => candidate.id === productId);
-    const physical = product?.productType === "physical" || product?.productType === "merch";
+    const physical = product?.productType === "physical";
     if (!product || !canCreateCheckout(buyerAddress, { status: product.status, fulfillmentKind: physical ? "physical" : "digital" })) return bad("bad_product");
     const binding = checkoutBinding(buyerAddress, { id: product.id, status: product.status, fulfillmentKind: "physical", offerRevision: 1 });
     if (!binding) return bad("bad_product");

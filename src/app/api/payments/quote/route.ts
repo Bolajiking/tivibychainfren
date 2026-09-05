@@ -97,7 +97,7 @@ function mockQuote(moment: PayableMoment, input: Record<string, unknown>, wallet
     const productId = optionalString(input.productId);
     const product = products.find((item) => item.id === productId);
     if (!product) return bad("bad_product");
-    const fulfillmentKind = product.productType === "merch" || product.productType === "physical" ? "physical" : "digital";
+    const fulfillmentKind = product.productType === "physical" ? "physical" : "digital";
     const checkoutSessionId = optionalString(input.checkoutSessionId);
     if (fulfillmentKind === "physical" && !isMockCheckoutSessionValid(checkoutSessionId, walletAddress, product.id, 1)) return bad("checkout_required");
     const reserved = reserveMockCommercePaymentIntent({

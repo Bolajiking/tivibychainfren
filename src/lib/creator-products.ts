@@ -9,7 +9,7 @@ import {
 } from "@/lib/input-normalizers";
 import type { FulfilmentKind, ProductStatus, ProductType, ValidationResult } from "@/lib/types";
 
-type ProductResourceIntent = { kind: "stream" | "video"; playbackId: string };
+type DigitalResourceIntent = { kind: "external" | "download"; reference: string };
 
 interface CreatorProductDraft {
   creatorId: string;
@@ -24,10 +24,9 @@ interface CreatorProductDraft {
   productType: ProductType;
   fulfillmentKind: FulfilmentKind;
   inventory: number | null;
-  subsOnly: boolean;
   allowRepeatPurchase: boolean;
   status: ProductStatus;
-  resource?: ProductResourceIntent;
+  digitalResource?: DigitalResourceIntent;
 }
 
 type ProductParseResult = ValidationResult<CreatorProductDraft>;
@@ -39,18 +38,17 @@ interface CreatorProductEditRow {
   price?: number;
   inventory?: number | null;
   description?: string | null;
-  subs_only?: boolean;
   product_type?: ProductType;
   fulfillment_kind?: FulfilmentKind;
   allow_repeat_purchase?: boolean;
-  resource?: ProductResourceIntent | null;
+  digital_resource?: DigitalResourceIntent | null;
   image_color?: string;
   image_url?: string | null;
   status?: ProductStatus;
 }
 
-const PRODUCT_TYPES: ProductType[] = ["physical", "digital", "merch", "ad"];
-const FULFILLMENT_KINDS: FulfilmentKind[] = ["physical", "digital", "membership", "live"];
+const PRODUCT_TYPES: ProductType[] = ["physical", "digital"];
+const FULFILLMENT_KINDS: FulfilmentKind[] = ["physical", "digital"];
 const PRODUCT_STATUSES: ProductStatus[] = ["active", "sold_out", "archived"];
 const PRODUCT_COLORS = ["#26323f", "#2b2b2b", "#211f29", "#1d2230", "#1f3a33", "#442f2c"];
 
@@ -60,6 +58,8 @@ export function parseCreatorProductInput(
 ): ProductParseResult {
   const record = asRecord(input);
   if (hasProtectedProductField(record)) return { ok: false, error: "protected_product_field" };
+  if (record.subsOnly !== undefined || record.subs_only !== undefined) return { ok: false, error: "store_access_scope_forbidden" };
+  if (record.resource !== undefined) return { ok: false, error: "playback_resource_forbidden" };
   const creatorId = normalizeEvmAddress(context.creatorId);
   const playbackId = trimBounded(context.playbackId, 80);
   if (!creatorId || !playbackId) return { ok: false, error: "bad_owner" };
@@ -72,16 +72,19 @@ export function parseCreatorProductInput(
 
   const requestedFulfillment = record.fulfillmentKind;
   if (requestedFulfillment !== undefined && !isFulfillmentKind(requestedFulfillment)) return { ok: false, error: "bad_fulfillment_kind" };
+  const requestedProductType = record.productType ?? record.product_type;
+  if (requestedProductType !== undefined && !isProductType(requestedProductType)) return { ok: false, error: "bad_product_type" };
   const fulfillmentKind = requestedFulfillment ?? fulfillmentKindForProductType(productTypeFrom(record));
   const productType = record.productType !== undefined || record.product_type !== undefined
     ? productTypeFrom(record)
     : productTypeForFulfillmentKind(fulfillmentKind);
   if (!isFulfillmentCompatible(productType, fulfillmentKind)) return { ok: false, error: "fulfillment_kind_mismatch" };
-  const inventory = normalizeInventory(record.inventory);
+  const inventory = fulfillmentKind === "digital" ? null : normalizeInventory(record.inventory);
   const effectiveValidation = validateEffectiveProductFulfillment({ product_type: productType, fulfillment_kind: fulfillmentKind, inventory });
   if (!effectiveValidation.ok) return effectiveValidation;
-  const resource = parseResourceIntent(record.resource);
-  if (record.resource !== undefined && !resource) return { ok: false, error: "bad_resource_reference" };
+  const digitalResource = parseDigitalResource(record);
+  if (fulfillmentKind === "digital" && !digitalResource) return { ok: false, error: "digital_delivery_required" };
+  if (fulfillmentKind === "physical" && hasDigitalResourceInput(record)) return { ok: false, error: "digital_delivery_not_allowed" };
   const description = trimBounded(record.description, 240);
   const imageColor = normalizeHexColor(record.imageColor) ?? defaultProductColor(name);
   const imageUrl = normalizeHttpsUrl(record.imageUrl);
@@ -101,10 +104,9 @@ export function parseCreatorProductInput(
       productType,
       fulfillmentKind,
       inventory,
-      subsOnly: Boolean(record.subsOnly),
-      allowRepeatPurchase: false,
+      allowRepeatPurchase: fulfillmentKind === "physical" && Boolean(record.allowRepeatPurchase),
       status: "active",
-      ...(resource ? { resource } : {}),
+      ...(digitalResource ? { digitalResource } : {}),
     },
   };
 }
@@ -124,7 +126,7 @@ export function creatorProductToRow(product: CreatorProductDraft, id: string) {
     product_type: product.productType,
     fulfillment_kind: product.fulfillmentKind,
     inventory: product.inventory,
-    subs_only: product.subsOnly,
+    subs_only: false,
     allow_repeat_purchase: product.allowRepeatPurchase,
     status: product.status,
   };
@@ -146,6 +148,8 @@ type EditParseResult = ValidationResult<CreatorProductEditRow>;
 export function parseCreatorProductEditInput(input: unknown): EditParseResult {
   const record = asRecord(input);
   if (hasProtectedProductField(record)) return { ok: false, error: "protected_product_field" };
+  if (record.subsOnly !== undefined || record.subs_only !== undefined) return { ok: false, error: "store_access_scope_forbidden" };
+  if (record.resource !== undefined) return { ok: false, error: "playback_resource_forbidden" };
   const patch: CreatorProductEditRow = {};
 
   if (record.name !== undefined) {
@@ -160,7 +164,6 @@ export function parseCreatorProductEditInput(input: unknown): EditParseResult {
   }
   if (record.inventory !== undefined) patch.inventory = normalizeInventory(record.inventory);
   if (record.description !== undefined) patch.description = trimBounded(record.description, 240) ?? null;
-  if (record.subsOnly !== undefined) patch.subs_only = Boolean(record.subsOnly);
   const type = record.productType ?? record.product_type;
   if (type !== undefined) {
     if (!isProductType(type)) return { ok: false, error: "bad_product_type" };
@@ -173,12 +176,10 @@ export function parseCreatorProductEditInput(input: unknown): EditParseResult {
     if (record.productType === undefined && record.product_type === undefined) patch.product_type = productTypeForFulfillmentKind(record.fulfillmentKind);
   }
   if (record.allowRepeatPurchase !== undefined) patch.allow_repeat_purchase = Boolean(record.allowRepeatPurchase);
-  if (record.resource === null) {
-    patch.resource = null;
-  } else if (record.resource !== undefined) {
-    const resource = parseResourceIntent(record.resource);
-    if (!resource) return { ok: false, error: "bad_resource_reference" };
-    patch.resource = resource;
+  if (hasDigitalResourceInput(record)) {
+    const resource = parseDigitalResource(record);
+    if (!resource) return { ok: false, error: "bad_digital_delivery" };
+    patch.digital_resource = resource;
   }
   if (record.imageColor !== undefined) {
     const color = normalizeHexColor(record.imageColor);
@@ -203,6 +204,7 @@ export function validateEffectiveProductFulfillment(
     return { ok: false, error: "fulfillment_kind_mismatch" };
   }
   if (fulfillmentKind === "physical" && product.inventory === null) return { ok: false, error: "physical_inventory_required" };
+  if (fulfillmentKind === "digital" && product.inventory !== null && product.inventory !== undefined) return { ok: false, error: "digital_inventory_must_be_unlimited" };
   return { ok: true, value: undefined };
 }
 
@@ -244,30 +246,41 @@ function isProductType(value: unknown): value is ProductType {
 
 function productTypeFrom(record: Record<string, unknown>): ProductType {
   const type = record.productType ?? record.product_type;
-  return isProductType(type) ? type : "merch";
+  return isProductType(type) ? type : "physical";
 }
 
 function fulfillmentKindForProductType(productType: ProductType): FulfilmentKind {
-  return productType === "physical" || productType === "merch" ? "physical" : "digital";
+  return productType;
 }
 
 function isFulfillmentCompatible(productType: ProductType, kind: FulfilmentKind): boolean {
-  return fulfillmentKindForProductType(productType) === "physical" ? kind === "physical" : kind !== "physical";
+  return productType === kind;
 }
 
 function productTypeForFulfillmentKind(kind: FulfilmentKind): ProductType {
-  return kind === "physical" ? "merch" : "digital";
+  return kind;
 }
 
 function isFulfillmentKind(value: unknown): value is FulfilmentKind {
   return isOneOf(value, FULFILLMENT_KINDS);
 }
 
-function parseResourceIntent(value: unknown): ProductResourceIntent | undefined {
-  const resource = asRecord(value);
-  const kind = resource.kind;
-  const playbackId = trimBounded(resource.playbackId, 80);
-  return (kind === "stream" || kind === "video") && playbackId ? { kind, playbackId } : undefined;
+function hasDigitalResourceInput(record: Record<string, unknown>) {
+  return record.digitalDeliveryUrl !== undefined || record.digitalUploadPath !== undefined;
+}
+
+function parseDigitalResource(record: Record<string, unknown>): DigitalResourceIntent | undefined {
+  if (record.digitalDeliveryUrl !== undefined) {
+    const url = normalizeHttpsUrl(record.digitalDeliveryUrl);
+    return url ? { kind: "external", reference: url } : undefined;
+  }
+  if (record.digitalUploadPath !== undefined) {
+    const path = trimBounded(record.digitalUploadPath, 500);
+    return path && /^digital-products\/[0-9a-fx/-]+[a-z0-9._-]+$/i.test(path)
+      ? { kind: "download", reference: path }
+      : undefined;
+  }
+  return undefined;
 }
 
 function hasProtectedProductField(record: Record<string, unknown>): boolean {

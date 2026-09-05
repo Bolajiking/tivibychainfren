@@ -23,7 +23,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ produc
 
   const parsed = parseCreatorProductEditInput(body);
   if (!parsed.ok) return bad(parsed.error);
-  const { resource: resourceIntent, ...update } = parsed.value;
+  const { digital_resource: digitalResource, ...update } = parsed.value;
+  if (digitalResource?.kind === "download" && !digitalResource.reference.startsWith(`digital-products/${owner.walletAddress}/`)) {
+    return bad("digital_resource_not_owned");
+  }
 
   const db = supabaseAdmin();
   if (!db) {
@@ -42,21 +45,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ produc
   });
   if (!effective.ok) return bad(effective.error);
 
-  const privateResource = resourceIntent
-    ? await resolveOwnedResource(db, owner.walletAddress, resourceIntent)
-    : null;
-  if (resourceIntent && !privateResource) {
-    return NextResponse.json({ ok: false, error: "resource_not_found" }, { status: 404 });
-  }
-
   const result = await db.rpc("write_creator_product_with_resource", {
     p_mode: "update",
     p_creator_id: owner.walletAddress,
     p_product_id: productId,
     p_product: update,
-    p_resource_action: resourceIntent === null ? "clear" : privateResource ? "set" : "preserve",
-    p_resource_kind: privateResource?.resource_kind ?? null,
-    p_resource_reference: privateResource?.resource_reference ?? null,
+    p_resource_action: digitalResource ? "set" : update.fulfillment_kind === "physical" ? "clear" : "preserve",
+    p_resource_kind: digitalResource?.kind ?? null,
+    p_resource_reference: digitalResource?.reference ?? null,
   });
   const { data, error } = result;
 
@@ -64,17 +60,6 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ produc
   if (!data) return NextResponse.json({ ok: false, error: "product_not_found" }, { status: 404 });
 
   return NextResponse.json({ ok: true, product: rowToProduct(data as ProductRow) });
-}
-
-async function resolveOwnedResource(
-  db: NonNullable<ReturnType<typeof supabaseAdmin>>,
-  creatorId: string,
-  resource: { kind: "stream" | "video"; playbackId: string },
-): Promise<{ resource_kind: "live" | "download"; resource_reference: string } | null> {
-  const table = resource.kind === "stream" ? "streams" : "videos";
-  const { data } = await db.from(table).select("playback_id").eq("playback_id", resource.playbackId).eq("creator_id", creatorId).maybeSingle();
-  if (!data?.playback_id) return null;
-  return { resource_kind: resource.kind === "stream" ? "live" : "download", resource_reference: data.playback_id };
 }
 
 function bad(error: string) {

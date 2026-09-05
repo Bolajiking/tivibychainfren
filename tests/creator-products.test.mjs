@@ -5,9 +5,9 @@ import { loadTsModule } from "./helpers/load-ts-module.mjs";
 const p = await loadTsModule(new URL("../src/lib/creator-products.ts", import.meta.url));
 
 test("parseCreatorProductEditInput patches only provided, valid fields", () => {
-  const r = p.parseCreatorProductEditInput({ name: "  New  Name ", price: "19.5", inventory: "3", subsOnly: true });
+  const r = p.parseCreatorProductEditInput({ name: "  New  Name ", price: "19.5", inventory: "3" });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.value, { name: "New Name", price: 19.5, inventory: 3, subs_only: true });
+  assert.deepEqual(r.value, { name: "New Name", price: 19.5, inventory: 3 });
 });
 
 test("parseCreatorProductEditInput maps camel→snake and clears image with empty url", () => {
@@ -29,7 +29,7 @@ test("parseCreatorProductEditInput only accepts https image urls", () => {
 
 test("legacy product_type backfills the matching fulfillment kind", () => {
   const result = p.parseCreatorProductInput(
-    { name: "Archive pass", price: "12.000001", product_type: "digital", inventory: null },
+    { name: "Archive pass", price: "12.000001", product_type: "digital", inventory: null, digitalDeliveryUrl: "https://downloads.example/archive.zip" },
     { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" },
   );
 
@@ -44,9 +44,9 @@ test("legacy product_type backfills the matching fulfillment kind", () => {
     productType: "digital",
     fulfillmentKind: "digital",
     inventory: null,
-    subsOnly: false,
     allowRepeatPurchase: false,
     status: "active",
+    digitalResource: { kind: "external", reference: "https://downloads.example/archive.zip" },
   });
 });
 
@@ -57,18 +57,17 @@ test("physical fulfillment requires finite inventory while digital inventory may
     { ok: false, error: "physical_inventory_required" },
   );
   assert.equal(
-    p.parseCreatorProductInput({ name: "Download", price: 10, fulfillmentKind: "digital", inventory: null }, context).value.inventory,
+    p.parseCreatorProductInput({ name: "Download", price: 10, fulfillmentKind: "digital", inventory: null, digitalDeliveryUrl: "https://downloads.example/file.zip" }, context).value.inventory,
     null,
   );
 });
 
-test("stream and video resources are expressed as ownership references, never protected references", () => {
+test("playback resources are rejected because livestream and VOD access are not Store products", () => {
   const context = { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" };
-  const stream = p.parseCreatorProductInput({
-    name: "Live pass", price: 5, fulfillmentKind: "live", inventory: null,
+  assert.deepEqual(p.parseCreatorProductInput({
+    name: "Live pass", price: 5, fulfillmentKind: "digital", inventory: null,
     resource: { kind: "stream", playbackId: "live-adaplays" },
-  }, context);
-  assert.deepEqual(stream.value.resource, { kind: "stream", playbackId: "live-adaplays" });
+  }, context), { ok: false, error: "playback_resource_forbidden" });
   assert.deepEqual(
     p.parseCreatorProductInput({ name: "Bad", price: 5, resourceReference: "secret://asset" }, context),
     { ok: false, error: "protected_product_field" },
@@ -77,7 +76,7 @@ test("stream and video resources are expressed as ownership references, never pr
 
 test("creator product parser defaults to no repeat purchases and rejects settlement overrides", () => {
   const context = { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" };
-  assert.equal(p.parseCreatorProductInput({ name: "Pass", price: 5, inventory: 1 }, context).value.allowRepeatPurchase, false);
+  assert.equal(p.parseCreatorProductInput({ name: "Pass", price: 5, inventory: 1, productType: "physical" }, context).value.allowRepeatPurchase, false);
   assert.deepEqual(
     p.parseCreatorProductInput({ name: "Pass", price: 5, inventory: 1, creatorDestination: "0x0000000000000000000000000000000000000001" }, context),
     { ok: false, error: "protected_product_field" },
@@ -95,7 +94,7 @@ test("creator product parser defaults to no repeat purchases and rejects settlem
 test("product type and fulfillment kind cannot contradict each other", () => {
   const context = { creatorId: "0xfa9d000000000000000000000000000000000001", playbackId: "live-adaplays" };
   assert.deepEqual(
-    p.parseCreatorProductInput({ name: "Hoodie", price: 12, inventory: 1, productType: "merch", fulfillmentKind: "digital" }, context),
+    p.parseCreatorProductInput({ name: "Hoodie", price: 12, inventory: 1, productType: "physical", fulfillmentKind: "digital" }, context),
     { ok: false, error: "fulfillment_kind_mismatch" },
   );
   assert.deepEqual(
@@ -106,7 +105,7 @@ test("product type and fulfillment kind cannot contradict each other", () => {
 
 test("effective product validation prevents PATCH from making physical inventory unlimited", () => {
   assert.deepEqual(
-    p.validateEffectiveProductFulfillment({ product_type: "merch", fulfillment_kind: "physical", inventory: null }),
+    p.validateEffectiveProductFulfillment({ product_type: "physical", fulfillment_kind: "physical", inventory: null }),
     { ok: false, error: "physical_inventory_required" },
   );
   assert.deepEqual(

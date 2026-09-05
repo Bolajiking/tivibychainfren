@@ -122,20 +122,20 @@ export const products: Product[] = [
   {
     id: "prod-hoodie", playbackId: "live-ada", creatorId: ADDR.ada, name: "Tour hoodie",
     description: "Heavyweight cotton, screen-printed in Lagos. Ships worldwide. Limited run for the Q1 tour.",
-    price: 40, currency: "USDC", imageColor: "#2b2b2b", productType: "merch", inventory: 50, status: "active",
+    price: 40, currency: "USDC", imageColor: "#2b2b2b", productType: "physical", inventory: 50, status: "active",
   },
   {
     id: "prod-poster", playbackId: "live-ada", creatorId: ADDR.ada, name: "Signed poster",
-    price: 25, currency: "USDC", imageColor: "#26222c", productType: "merch", inventory: 20,
-    subsOnly: true, status: "active",
+    price: 25, currency: "USDC", imageColor: "#26222c", productType: "physical", inventory: 20,
+    status: "active",
   },
   {
     id: "prod-stickers", playbackId: "live-ada", creatorId: ADDR.ada, name: "Sticker pack",
-    price: 12, currency: "USDC", imageColor: "#211f29", productType: "merch", inventory: 200, status: "active",
+    price: 12, currency: "USDC", imageColor: "#211f29", productType: "physical", inventory: 200, status: "active",
   },
   {
     id: "prod-cap", playbackId: "live-ada", creatorId: ADDR.ada, name: "Cap",
-    price: 30, currency: "USDC", imageColor: "#1d2230", productType: "merch", inventory: 75, status: "active",
+    price: 30, currency: "USDC", imageColor: "#1d2230", productType: "physical", inventory: 75, status: "active",
   },
 ];
 

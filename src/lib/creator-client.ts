@@ -10,9 +10,9 @@ interface ProductInput {
   productType?: string;
   fulfillmentKind?: FulfilmentKind;
   allowRepeatPurchase?: boolean;
-  resource?: { kind: "stream" | "video"; playbackId: string } | null;
+  digitalDeliveryUrl?: string;
+  digitalUploadPath?: string;
   inventory?: string | number;
-  subsOnly?: boolean;
   imageColor?: string;
   imageUrl?: string | null;
 }
@@ -31,7 +31,7 @@ export async function updateCreatorProductStatus(
   return data.product as Partial<Product>;
 }
 
-/** Edit a product's full fields (name/price/inventory/description/imageUrl/subsOnly). */
+/** Edit a physical or digital Store product. Protected delivery stays server-side. */
 export async function updateCreatorProduct(
   productId: string,
   patch: Partial<Omit<ProductInput, "playbackId">>,
@@ -53,6 +53,20 @@ export async function uploadProductImage(file: File, walletAddress?: string): Pr
   const data = await res.json().catch(() => null);
   if (!res.ok || data?.ok === false) throw new Error(data?.error ?? "image_upload_failed");
   return (data?.url as string | null) ?? null;
+}
+
+/** Upload a saleable file to private storage. The returned path is not public. */
+export async function uploadDigitalProductFile(file: File, walletAddress?: string): Promise<string> {
+  const token = await getAccessToken();
+  const headers = new Headers();
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  if (walletAddress) headers.set("x-tvinbio-wallet", walletAddress.toLowerCase());
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch("/api/creator/digital-product", { method: "POST", headers, body: form });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.path) throw new Error(data?.error ?? "digital_upload_failed");
+  return String(data.path);
 }
 
 export async function updateCreatorStream(input: {

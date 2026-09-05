@@ -7,13 +7,13 @@ import { Archive, CheckCircle2, ImagePlus, Loader2, MoreVertical, PackageCheck, 
 import { Sheet } from "@/components/ui/Sheet";
 import { Button } from "@/components/ui/Button";
 import { Tile } from "@/components/ui/Media";
-import { createCreatorProduct, updateCreatorProduct, updateCreatorProductStatus, uploadProductImage } from "@/lib/creator-client";
+import { createCreatorProduct, updateCreatorProduct, updateCreatorProductStatus, uploadDigitalProductFile, uploadProductImage } from "@/lib/creator-client";
 import { MOCK_MODE } from "@/lib/config";
 import type { Creator, FulfilmentKind, Product, Stream, Video } from "@/lib/types";
 
-const BLANK = { name: "", description: "", price: "", inventory: "50", fulfillmentKind: "physical" as FulfilmentKind, allowRepeatPurchase: false, resourceKind: "stream" as "stream" | "video", resourcePlaybackId: "" };
+const BLANK = { name: "", description: "", price: "", inventory: "50", fulfillmentKind: "physical" as FulfilmentKind, allowRepeatPurchase: false, digitalDeliveryUrl: "", digitalUploadPath: "" };
 
-export function StoreManager({ initial, creator, stream, videos }: { initial: Product[]; creator: Creator; stream: Stream | null; videos: Video[] }) {
+export function StoreManager({ initial, creator, stream }: { initial: Product[]; creator: Creator; stream: Stream | null; videos: Video[] }) {
   const [items, setItems] = useState(initial);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -21,6 +21,7 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadingDigital, setUploadingDigital] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -38,10 +39,24 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
 
   function openEdit(p: Product) {
     setEditing(p);
-    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: p.inventory === null ? "" : String(p.inventory), fulfillmentKind: p.fulfillmentKind ?? (p.productType === "physical" || p.productType === "merch" ? "physical" : "digital"), allowRepeatPurchase: !!p.allowRepeatPurchase, resourceKind: "stream", resourcePlaybackId: "" });
+    setForm({ name: p.name, description: p.description ?? "", price: String(p.price), inventory: p.inventory === null ? "" : String(p.inventory), fulfillmentKind: p.fulfillmentKind ?? p.productType, allowRepeatPurchase: !!p.allowRepeatPurchase, digitalDeliveryUrl: "", digitalUploadPath: "" });
     setImageUrl(p.imageUrl ?? null);
     setImagePreview(p.imageUrl ?? null);
     setOpen(true);
+  }
+
+  async function onPickDigital(file: File | null) {
+    if (!file) return;
+    setUploadingDigital(true);
+    try {
+      const path = await uploadDigitalProductFile(file, creator.creatorId);
+      set({ digitalUploadPath: path, digitalDeliveryUrl: "" });
+      toast.success("Digital file stored privately");
+    } catch {
+      toast.error("Couldn't upload digital file");
+    } finally {
+      setUploadingDigital(false);
+    }
   }
 
   async function onPickImage(file: File | null) {
@@ -62,25 +77,29 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
   async function save() {
     if (!form.name || !form.price) return toast.error("Add a name and price");
     if (!editing && !stream) return toast.error("Create your channel stream first");
-    if (form.fulfillmentKind !== "physical" && !editing && !form.resourcePlaybackId) return toast.error("Choose the stream or replay this purchase unlocks");
+    if (form.fulfillmentKind === "digital" && !editing && !form.digitalDeliveryUrl && !form.digitalUploadPath) return toast.error("Upload a file or add a secure HTTPS delivery link");
 
-    const productType: Product["productType"] = form.fulfillmentKind === "physical" ? "merch" : "digital";
-    const resource = form.resourcePlaybackId ? { kind: form.resourceKind, playbackId: form.resourcePlaybackId } : undefined;
-    const commerceFields = { fulfillmentKind: form.fulfillmentKind, allowRepeatPurchase: form.allowRepeatPurchase, resource };
+    const productType: Product["productType"] = form.fulfillmentKind;
+    const commerceFields = {
+      fulfillmentKind: form.fulfillmentKind,
+      allowRepeatPurchase: form.fulfillmentKind === "physical" && form.allowRepeatPurchase,
+      ...(form.digitalDeliveryUrl ? { digitalDeliveryUrl: form.digitalDeliveryUrl } : {}),
+      ...(form.digitalUploadPath ? { digitalUploadPath: form.digitalUploadPath } : {}),
+    };
 
     setSaving(true);
     try {
       if (editing) {
         const updated = await updateCreatorProduct(
           editing.id,
-          { name: form.name, description: form.description, price: form.price, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", productType, subsOnly: false, imageUrl, ...commerceFields },
+          { name: form.name, description: form.description, price: form.price, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", productType, imageUrl, ...commerceFields },
           creator.creatorId,
         );
         setItems((cur) => cur.map((it) => (it.id === editing.id ? updated : it)));
         toast.success(`${updated.name} updated`);
       } else {
         const product = await createCreatorProduct(
-          { playbackId: stream!.playbackId, name: form.name, description: form.description, price: form.price, productType, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", subsOnly: false, imageUrl, ...commerceFields },
+          { playbackId: stream!.playbackId, name: form.name, description: form.description, price: form.price, productType, inventory: form.fulfillmentKind === "physical" ? form.inventory : "", imageUrl, ...commerceFields },
           creator.creatorId,
         );
         setItems((cur) => [product, ...cur]);
@@ -148,7 +167,7 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
         <div className="flex min-h-[52vh] flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 px-6 py-14 text-center">
           <PackageCheck className="size-8 text-beam-soft" />
           <div className="mt-3 text-sm font-semibold text-ink-dim">No products yet</div>
-          <div className="mt-1 max-w-[310px] text-[12px] leading-relaxed text-faint">Add merch, digital files or paid spots, then pin one during a live stream.</div>
+          <div className="mt-1 max-w-[310px] text-[12px] leading-relaxed text-faint">Add physical goods or protected digital downloads, then pin one during a live stream.</div>
           <Button size="pill" className="mt-4" onClick={openAdd} disabled={!stream}>
             <Plus className="size-4" /> Add product
           </Button>
@@ -179,30 +198,29 @@ export function StoreManager({ initial, creator, stream, videos }: { initial: Pr
           <input value={form.inventory} disabled={form.fulfillmentKind !== "physical"} onChange={(e) => set({ inventory: e.target.value.replace(/[^0-9]/g, "") })} placeholder={form.fulfillmentKind === "physical" ? "Inventory" : "Unlimited"} inputMode="numeric" className="h-12 rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none disabled:opacity-50" />
           <select value={form.fulfillmentKind} onChange={(e) => set({ fulfillmentKind: e.target.value as FulfilmentKind })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none sm:col-span-2">
             <option value="physical">Physical item · delivery</option>
-            <option value="digital">Digital replay · permanent access</option>
-            <option value="membership">Membership · 30 days</option>
-            <option value="live">Live event · stream access</option>
+            <option value="digital">Digital item · permanent download</option>
           </select>
-          {form.fulfillmentKind !== "physical" && (
-            <>
-              <select value={form.resourceKind} onChange={(e) => set({ resourceKind: e.target.value as "stream" | "video", resourcePlaybackId: "" })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none">
-                <option value="stream">Stream</option>
-                <option value="video">Replay</option>
-              </select>
-              <select value={form.resourcePlaybackId} onChange={(e) => set({ resourcePlaybackId: e.target.value })} className="h-12 rounded-[13px] border border-white/12 bg-[#151518] px-4 text-sm text-white focus:border-beam focus:outline-none">
-                <option value="">{editing ? "Keep current resource" : "Choose resource"}</option>
-                {form.resourceKind === "stream" && stream ? <option value={stream.playbackId}>{stream.title}</option> : null}
-                {form.resourceKind === "video" && videos.map((video) => <option key={video.playbackId} value={video.playbackId}>{video.title}</option>)}
-              </select>
-            </>
+          {form.fulfillmentKind === "digital" && (
+            <div className="sm:col-span-2">
+              <label className="mb-2 flex h-12 cursor-pointer items-center justify-center gap-2 rounded-[13px] border border-dashed border-white/16 bg-white/[0.04] text-[12px] text-ink-dim hover:border-beam/60">
+                {uploadingDigital ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
+                {form.digitalUploadPath ? "Private file ready" : "Upload private digital file"}
+                <input type="file" accept="application/pdf,application/zip,audio/mpeg,audio/wav,video/mp4,image/png,image/jpeg" className="hidden" onChange={(e) => onPickDigital(e.target.files?.[0] ?? null)} />
+              </label>
+              <div className="mb-2 text-center text-[10px] uppercase tracking-widest text-faint">or</div>
+              <input value={form.digitalDeliveryUrl} onChange={(e) => set({ digitalDeliveryUrl: e.target.value.trim() })} placeholder={editing ? "New HTTPS delivery link (leave blank to keep existing)" : "HTTPS delivery link"} inputMode="url" className="h-12 w-full rounded-[13px] border border-white/12 bg-white/[0.06] px-4 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
+              <p className="mt-1.5 px-1 text-[10.5px] leading-relaxed text-faint">Kept private. Only a confirmed buyer can receive this digital item.</p>
+            </div>
           )}
           <textarea value={form.description} onChange={(e) => set({ description: e.target.value })} placeholder="Description" className="min-h-24 resize-none rounded-[13px] border border-white/12 bg-white/[0.06] px-4 py-3 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none sm:col-span-2" />
-          <label className="flex h-12 items-center gap-2.5 rounded-[13px] border border-white/12 bg-white/[0.04] px-4 text-[12px] text-ink-dim sm:col-span-2">
-            <input type="checkbox" checked={form.allowRepeatPurchase} onChange={(e) => set({ allowRepeatPurchase: e.target.checked })} className="size-4 accent-[#40acff]" />
-            Allow the same fan to purchase more than once
-          </label>
+          {form.fulfillmentKind === "physical" && (
+            <label className="flex h-12 items-center gap-2.5 rounded-[13px] border border-white/12 bg-white/[0.04] px-4 text-[12px] text-ink-dim sm:col-span-2">
+              <input type="checkbox" checked={form.allowRepeatPurchase} onChange={(e) => set({ allowRepeatPurchase: e.target.checked })} className="size-4 accent-[#40acff]" />
+              Allow the same fan to purchase more than once
+            </label>
+          )}
         </div>
-        <Button size="lg" className="mt-4 w-full" onClick={save} disabled={saving || uploadingImage}>
+        <Button size="lg" className="mt-4 w-full" onClick={save} disabled={saving || uploadingImage || uploadingDigital}>
           {saving ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
           {editing ? "Save changes" : "Add to store"}
         </Button>

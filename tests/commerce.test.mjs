@@ -23,17 +23,13 @@ test("physical delivery requires finite inventory", () => {
   });
 });
 
-test("unlimited digital, membership, and live fulfilment are valid", () => {
-  for (const kind of ["digital", "membership", "live"]) {
-    assert.deepEqual(commerce.validateFulfilmentInventory({ kind, inventory: Infinity }), {
-      ok: true,
-      value: { kind, inventory: Infinity },
-    });
-  }
-});
-
-test("membership entitlement is a 30-day manual-renewal policy", () => {
-  assert.deepEqual(commerce.membershipEntitlement(), { durationDays: 30, renewable: "manual" });
+test("digital fulfilment is unlimited while non-Store scopes are rejected", () => {
+  assert.deepEqual(commerce.validateFulfilmentInventory({ kind: "digital", inventory: Infinity }), {
+    ok: true,
+    value: { kind: "digital", inventory: Infinity },
+  });
+  assert.equal(commerce.validateFulfilmentInventory({ kind: "membership", inventory: Infinity }).ok, false);
+  assert.equal(commerce.validateFulfilmentInventory({ kind: "live", inventory: Infinity }).ok, false);
 });
 
 test("duplicate settlement claims preserve the paid outcome", () => {

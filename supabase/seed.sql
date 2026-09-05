@@ -35,10 +35,10 @@ on conflict (playback_id) do nothing;
 
 -- products
 insert into products (id, playback_id, creator_id, name, description, price, image_color, product_type, inventory, subs_only, status) values
-('prod-hoodie','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Tour hoodie','Heavyweight cotton, screen-printed in Lagos. Ships worldwide. Limited run for the Q1 tour.',40,'#2b2b2b','merch',50,false,'active'),
-('prod-poster','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Signed poster',null,25,'#26222c','merch',20,true,'active'),
-('prod-stickers','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Sticker pack',null,12,'#211f29','merch',200,false,'active'),
-('prod-cap','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Cap',null,30,'#1d2230','merch',75,false,'active')
+('prod-hoodie','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Tour hoodie','Heavyweight cotton, screen-printed in Lagos. Ships worldwide. Limited run for the Q1 tour.',40,'#2b2b2b','physical',50,false,'active'),
+('prod-poster','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Signed poster',null,25,'#26222c','physical',20,false,'active'),
+('prod-stickers','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Sticker pack',null,12,'#211f29','physical',200,false,'active'),
+('prod-cap','live-ada','0xadaadaadaadaadaadaadaadaadaadaadaadaadaa','Cap',null,30,'#1d2230','physical',75,false,'active')
 on conflict (id) do nothing;
 
 -- featured products (live shopping)

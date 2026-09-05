@@ -2,7 +2,7 @@
 
 export type ViewMode = "free" | "one-time" | "monthly";
 
-export type ProductType = "physical" | "digital" | "merch" | "ad";
+export type ProductType = "physical" | "digital";
 export type ProductStatus = "active" | "sold_out" | "archived";
 export type OrderStatus = "pending" | "completed" | "failed" | "refunded";
 
@@ -77,7 +77,6 @@ export interface Product {
   inventory: number | null;
   fulfillmentKind?: FulfilmentKind;
   allowRepeatPurchase?: boolean;
-  subsOnly?: boolean;
   status: ProductStatus;
 }
 
@@ -234,7 +233,7 @@ export interface ContentEntitlement {
 
 // ── Commerce contract ──────────────────────────────────────────────
 
-export type FulfilmentKind = "physical" | "digital" | "membership" | "live";
+export type FulfilmentKind = "physical" | "digital";
 
 export type PhysicalFulfilmentStatus =
   | "pending"
@@ -255,8 +254,3 @@ export type CommerceOutcome =
   | { kind: "price_or_product_changed" }
   | { kind: "duplicate_payment_recovery_required" }
   | { kind: "payment_recovery_required" };
-
-export interface MembershipEntitlement {
-  durationDays: 30;
-  renewable: "manual";
-}

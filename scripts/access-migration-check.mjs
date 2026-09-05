@@ -2,7 +2,7 @@
 /**
  * Unified-access migration verifier.
  *
- * Disposable mode applies every application migration through 0033 twice in a
+ * Disposable mode applies every application migration through 0034 twice in a
  * rollback-only transaction and verifies representative legacy backfills.
  * Live mode is read-only and checks invariants against an already migrated DB.
  */
@@ -11,12 +11,12 @@ import { spawnSync } from "node:child_process";
 
 const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
 const files = (await readdir(migrationsDir))
-  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0033_recurring_access.sql")
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0034_store_scope_cleanup.sql")
   .filter((name) => name !== "0009_channel_art_bucket.sql")
   .sort();
 
-if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql")) {
-  throw new Error("access migrations through 0033 are missing");
+if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql") || !files.includes("0034_store_scope_cleanup.sql")) {
+  throw new Error("access migrations through 0034 are missing");
 }
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL || process.env.ACCESS_DATABASE_URL;
@@ -647,11 +647,12 @@ $access_invariants$;
 
 let sql;
 if (disposable) {
-  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql"].includes(name));
+  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql"].includes(name));
   const migrations = await Promise.all(before.map((name) => readFile(new URL(name, migrationsDir), "utf8")));
   const accessMigration = await readFile(new URL("0031_access_domains.sql", migrationsDir), "utf8");
   const settlementMigration = await readFile(new URL("0032_access_settlement.sql", migrationsDir), "utf8");
   const recurringMigration = await readFile(new URL("0033_recurring_access.sql", migrationsDir), "utf8");
+  const storeMigration = await readFile(new URL("0034_store_scope_cleanup.sql", migrationsDir), "utf8");
   sql = String.raw`
 BEGIN;
 DO $roles$ BEGIN
@@ -696,6 +697,50 @@ ${settlementMigration}
 ${settlementMigration}
 ${recurringMigration}
 ${recurringMigration}
+INSERT INTO products(id,playback_id,creator_id,name,price,product_type,fulfillment_kind,inventory,subs_only,allow_repeat_purchase,status) VALUES
+  ('store-legacy-membership','access-public-live','0x00000000000000000000000000000000000000a1','Legacy membership',5,'digital','membership',null,true,false,'active'),
+  ('store-legacy-live','access-public-live','0x00000000000000000000000000000000000000a1','Legacy live',5,'digital','live',null,false,false,'active'),
+  ('store-legacy-merch','access-public-live','0x00000000000000000000000000000000000000a1','Legacy shirt',5,'merch','physical',5,true,true,'active'),
+  ('store-valid-digital','access-public-live','0x00000000000000000000000000000000000000a1','Valid guide',5,'digital','digital',null,false,false,'active');
+INSERT INTO product_private_resources(product_id,resource_kind,resource_reference) VALUES
+  ('store-legacy-live','live','access-ticket-live'),
+  ('store-valid-digital','external','https://downloads.example/guide.pdf');
+INSERT INTO featured_products(playback_id,product_id,creator_id) VALUES
+  ('access-public-live','store-legacy-live','0x00000000000000000000000000000000000000a1');
+INSERT INTO orders(product_id,buyer_address,seller_address,amount,tx_hash,status,product_snapshot) VALUES
+  ('store-legacy-live','0x00000000000000000000000000000000000000f1','0x00000000000000000000000000000000000000a1',5,'store-history-tx','completed','{"name":"Legacy live"}'),
+  ('store-valid-digital','0x00000000000000000000000000000000000000f2','0x00000000000000000000000000000000000000a1',5,'store-digital-tx','completed','{"name":"Valid guide"}');
+${storeMigration}
+${storeMigration}
+DO $store_fixture_assertions$
+BEGIN
+  IF store_scope_integrity_version() <> 34 THEN RAISE EXCEPTION 'Store scope integrity version mismatch'; END IF;
+  IF EXISTS (SELECT 1 FROM products WHERE product_type::text NOT IN ('physical','digital')
+      OR fulfillment_kind::text NOT IN ('physical','digital') OR subs_only) THEN
+    RAISE EXCEPTION 'Store scope cleanup left a forbidden public offer';
+  END IF;
+  IF (SELECT status::text FROM products WHERE id='store-legacy-live') <> 'archived'
+      OR NOT EXISTS (SELECT 1 FROM store_scope_quarantine WHERE product_id='store-legacy-live')
+      OR EXISTS (SELECT 1 FROM featured_products WHERE product_id='store-legacy-live')
+      OR NOT EXISTS (SELECT 1 FROM orders WHERE product_id='store-legacy-live') THEN
+    RAISE EXCEPTION 'legacy Store access cleanup did not preserve history';
+  END IF;
+  IF (SELECT product_type::text FROM products WHERE id='store-legacy-merch') <> 'physical'
+      OR (SELECT subs_only FROM products WHERE id='store-legacy-merch') THEN
+    RAISE EXCEPTION 'legacy physical item was not normalized';
+  END IF;
+  IF (SELECT status::text FROM products WHERE id='store-valid-digital') <> 'active' THEN
+    RAISE EXCEPTION 'valid digital item was incorrectly archived';
+  END IF;
+  BEGIN
+    UPDATE product_private_resources SET resource_reference='https://downloads.example/replacement.pdf'
+      WHERE product_id='store-valid-digital';
+    RAISE EXCEPTION 'sold digital resource mutation was accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'sold digital Store resources are immutable' THEN RAISE; END IF;
+  END;
+END
+$store_fixture_assertions$;
 -- A wrong-table constraint-name fixture must not affect exact definition proof.
 ALTER TABLE channel_follows ADD CONSTRAINT content_access_policies_creator_wallet CHECK (true);
 -- Published plan revision immutability fixture and historical-grant coexistence.

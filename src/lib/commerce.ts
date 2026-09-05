@@ -1,12 +1,11 @@
 import type {
   CommerceOutcome,
   FulfilmentKind,
-  MembershipEntitlement,
   PhysicalFulfilmentStatus,
   ValidationResult,
 } from "@/lib/types";
 
-export type { CommerceOutcome, FulfilmentKind, MembershipEntitlement, PhysicalFulfilmentStatus };
+export type { CommerceOutcome, FulfilmentKind, PhysicalFulfilmentStatus };
 
 export type FulfilmentInventory = {
   kind: FulfilmentKind;
@@ -44,13 +43,12 @@ export function canTransitionPhysicalFulfilment(
   return PHYSICAL_FULFILMENT_TRANSITIONS[from].includes(to);
 }
 
-export function membershipEntitlement(): MembershipEntitlement {
-  return { durationDays: 30, renewable: "manual" };
-}
-
 export function validateFulfilmentInventory(
   fulfilment: FulfilmentInventory,
 ): ValidationResult<FulfilmentInventory> {
+  if (fulfilment.kind !== "physical" && fulfilment.kind !== "digital") {
+    return { ok: false, error: "Store supports physical and digital goods only" };
+  }
   if (fulfilment.kind === "physical" && !Number.isFinite(fulfilment.inventory)) {
     return { ok: false, error: "Physical fulfilment requires finite inventory" };
   }

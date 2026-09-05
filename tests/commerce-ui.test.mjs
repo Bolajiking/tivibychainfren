@@ -6,7 +6,7 @@ const ui = await loadTsModule(new URL("../src/lib/commerce-ui.ts", import.meta.u
 
 test("physical products require a delivery checkout while digital products pay directly", () => {
   assert.equal(ui.needsDeliveryCheckout({ fulfillmentKind: "physical" }), true);
-  assert.equal(ui.needsDeliveryCheckout({ productType: "merch" }), true);
+  assert.equal(ui.needsDeliveryCheckout({ productType: "physical" }), true);
   assert.equal(ui.needsDeliveryCheckout({ fulfillmentKind: "digital" }), false);
 });
 
@@ -17,8 +17,8 @@ test("purchase receipts identify the outcome without exposing delivery details",
   assert.equal(ui.purchaseReceiptDetail("digital"), "Your purchase is confirmed.");
 });
 
-test("legacy merch resolves to physical everywhere checkout copy is chosen", () => {
-  assert.equal(ui.resolvedFulfillmentKind({ productType: "merch" }), "physical");
-  assert.equal(ui.purchaseReceiptTitle(ui.resolvedFulfillmentKind({ productType: "merch" })), "Order placed");
-  assert.equal(ui.resolvedFulfillmentKind({ fulfillmentKind: "digital", productType: "merch" }), "digital");
+test("physical and digital product types resolve exactly", () => {
+  assert.equal(ui.resolvedFulfillmentKind({ productType: "physical" }), "physical");
+  assert.equal(ui.purchaseReceiptTitle(ui.resolvedFulfillmentKind({ productType: "physical" })), "Order placed");
+  assert.equal(ui.resolvedFulfillmentKind({ productType: "digital" }), "digital");
 });

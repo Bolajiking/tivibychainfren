@@ -8,7 +8,7 @@ export function needsDeliveryCheckout(product: Pick<Product, "fulfillmentKind" |
 /** Normalizes legacy merch rows that predate the explicit fulfilment column. */
 export function resolvedFulfillmentKind(product: Pick<Product, "fulfillmentKind" | "productType">): "physical" | "digital" {
   if (product.fulfillmentKind) return product.fulfillmentKind === "physical" ? "physical" : "digital";
-  return product.productType === "physical" || product.productType === "merch" ? "physical" : "digital";
+  return product.productType === "physical" ? "physical" : "digital";
 }
 
 export function purchaseReceiptTitle(kind: Product["fulfillmentKind"]): string {
