@@ -266,6 +266,7 @@ BEGIN
   WHERE n.nspname = 'public'
     AND c.relname = any(array[
       'channel_follows', 'channel_access_plans', 'channel_access_grants',
+      'creator_payout_settings',
       'livestream_access_events', 'content_access_policies', 'content_entitlements',
       'access_migration_quarantine', 'access_feature_state'
     ]) AND NOT c.relrowsecurity;
@@ -278,6 +279,7 @@ BEGIN
   WHERE ns.nspname = 'public'
     AND rel.relname = any(array[
       'channel_follows', 'channel_access_plans', 'channel_access_grants',
+      'creator_payout_settings',
       'livestream_access_events', 'content_access_policies', 'content_entitlements',
       'access_migration_quarantine', 'access_feature_state'
     ])
@@ -286,8 +288,23 @@ BEGIN
     AND acl.privilege_type in ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE');
   IF v_count <> 0 THEN RAISE EXCEPTION 'direct client access privilege remains: %', v_count; END IF;
 
+  SELECT count(*) INTO v_count
+  FROM pg_proc proc
+  JOIN pg_namespace ns ON ns.oid = proc.pronamespace
+  CROSS JOIN LATERAL aclexplode(coalesce(proc.proacl, acldefault('f', proc.proowner))) acl
+  WHERE ns.nspname = 'public'
+    AND proc.proname = any(array[
+      'follow_channel', 'get_channel_audience_counts', 'get_followed_channel_summaries',
+      'publish_channel_access_plan', 'archive_channel_access_plan',
+      'archive_all_channel_access_plans', 'get_channel_access_plans',
+      'change_creator_payout_recipient', 'get_creator_payout_recipient'
+    ])
+    AND (acl.grantee = 0 OR pg_get_userbyid(acl.grantee) in ('anon', 'authenticated'))
+    AND acl.privilege_type = 'EXECUTE';
+  IF v_count <> 0 THEN RAISE EXCEPTION 'direct client function execution privilege remains: %', v_count; END IF;
+
   SELECT count(*) INTO v_count FROM unnest(array[
-    'channel_access_plans_creator_idx', 'channel_access_grants_member_idx',
+    'channel_access_plans_creator_idx', 'channel_access_plans_one_active_revision_idx', 'channel_access_grants_member_idx',
     'channel_access_grants_current_identity_idx', 'channel_access_grants_plan_idx', 'content_access_policies_creator_idx',
     'content_access_policies_current_idx', 'content_access_policies_current_replay_lookup_idx',
     'content_entitlements_policy_revision_idx',
@@ -306,6 +323,8 @@ BEGIN
     ('channel_access_plans', 'channel_access_plans_recipient_wallet', 'c'),
     ('channel_access_plans', 'channel_access_plans_terms', 'c'),
     ('channel_access_plans', 'channel_access_plans_identity', 'u'),
+    ('creator_payout_settings', 'creator_payout_settings_creator_wallet', 'c'),
+    ('creator_payout_settings', 'creator_payout_settings_recipient_wallet', 'c'),
     ('channel_access_grants', 'channel_access_grants_creator_wallet', 'c'),
     ('channel_access_grants', 'channel_access_grants_member_wallet', 'c'),
     ('channel_access_grants', 'channel_access_grants_source', 'c'),
@@ -362,6 +381,23 @@ BEGIN
   WHERE c.oid IS NULL
     OR position(required_definition.expected_fragment in pg_get_constraintdef(c.oid)) = 0;
   IF v_count <> 0 THEN RAISE EXCEPTION 'constraint definition does not enforce exact scope: %', v_count; END IF;
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    WHERE idx.relname = 'channel_access_plans_one_active_revision_idx'
+      AND i.indisunique
+      AND i.indpred is not null
+      AND position('status' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND position('active' in pg_get_expr(i.indpred, i.indrelid)) > 0
+      AND (SELECT array_agg(a.attname::text ORDER BY keys.ordinality)
+           FROM unnest(i.indkey) WITH ORDINALITY keys(attnum, ordinality)
+           JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = keys.attnum
+           WHERE keys.attnum > 0) = ARRAY['creator_id', 'plan_id']::text[]
+  ) THEN
+    RAISE EXCEPTION 'single active plan revision index definition mismatch';
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1
     FROM pg_index i
@@ -714,6 +750,51 @@ BEGIN
       '0x00000000000000000000000000000000000000f6')) <> 1 THEN
     RAISE EXCEPTION 'canonical follow hydration projection mismatch';
   END IF;
+  PERFORM publish_channel_access_plan(
+    '0x00000000000000000000000000000000000000a2',
+    '10000000-0000-4000-8000-000000000001', 'Permanent', 'First revision',
+    'one_time', 'permanent', null, null, 5000000
+  );
+  PERFORM change_creator_payout_recipient(
+    '0x00000000000000000000000000000000000000a2',
+    '0x00000000000000000000000000000000000000f8'
+  );
+  IF (SELECT count(*) FROM channel_access_plans
+      WHERE plan_id = '10000000-0000-4000-8000-000000000001') <> 2
+    OR NOT EXISTS (SELECT 1 FROM channel_access_plans
+      WHERE plan_id = '10000000-0000-4000-8000-000000000001'
+        AND revision = 1 AND status = 'archived'
+        AND payout_recipient = '0x00000000000000000000000000000000000000a2')
+    OR NOT EXISTS (SELECT 1 FROM channel_access_plans
+      WHERE plan_id = '10000000-0000-4000-8000-000000000001'
+        AND revision = 2 AND status = 'active' AND amount_usdc_units = 5000000
+        AND payout_recipient = '0x00000000000000000000000000000000000000f8') THEN
+    RAISE EXCEPTION 'plan revision or payout-recipient revisioning mismatch';
+  END IF;
+  IF (SELECT amount_usdc_units FROM get_channel_access_plans(
+      '0x00000000000000000000000000000000000000a2', true)
+      WHERE plan_id = '10000000-0000-4000-8000-000000000001' AND revision = 2) <> '5000000' THEN
+    RAISE EXCEPTION 'plan list did not preserve exact USDC units';
+  END IF;
+  BEGIN
+    INSERT INTO channel_access_plans (
+      plan_id, revision, creator_id, name, status, billing_kind, duration_kind,
+      amount_usdc_units, payout_recipient, published_at
+    ) VALUES (
+      '10000000-0000-4000-8000-000000000001', 3,
+      '0x00000000000000000000000000000000000000a2', 'Conflicting active revision', 'active',
+      'one_time', 'permanent', 5000000,
+      '0x00000000000000000000000000000000000000f8', now()
+    );
+    RAISE EXCEPTION 'multiple active plan revisions unexpectedly succeeded';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  SELECT archive_all_channel_access_plans(
+    '0x00000000000000000000000000000000000000a2') INTO v_count;
+  IF v_count < 1 OR EXISTS (SELECT 1 FROM channel_access_plans
+      WHERE creator_id = '0x00000000000000000000000000000000000000a2' AND status = 'active') THEN
+    RAISE EXCEPTION 'free-channel archive did not atomically retire active plans';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM access_migration_quarantine q
     JOIN subscriptions s ON q.source_table = 'subscriptions' AND q.source_key = s.id::text
@@ -874,6 +955,13 @@ BEGIN
       WHERE plan_id = '00000000-0000-0000-0000-000000000001') <> 'archived' THEN
     RAISE EXCEPTION 'published plan lifecycle update was blocked';
   END IF;
+  BEGIN
+    UPDATE channel_access_plans SET status = 'active'
+      WHERE plan_id = '00000000-0000-0000-0000-000000000001';
+    RAISE EXCEPTION 'archived plan revision was reactivated';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'invalid channel access plan lifecycle transition' THEN RAISE; END IF;
+  END;
   BEGIN
     INSERT INTO channel_follows (creator_id, follower_address)
     VALUES ('0x00000000000000000000000000000000000000a1', 'not-a-wallet');

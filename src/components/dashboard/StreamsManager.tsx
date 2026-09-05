@@ -16,7 +16,7 @@ import type { Stream, ViewMode } from "@/lib/types";
 const MODES: { id: ViewMode; label: string; sub: string }[] = [
   { id: "free", label: "Free", sub: "Anyone can watch" },
   { id: "one-time", label: "Pay-per-view", sub: "One-time unlock" },
-  { id: "monthly", label: "Members", sub: "Paid channel access" },
+  { id: "monthly", label: "30-day pass", sub: "One payment · no automatic renewal" },
 ];
 
 export function StreamsManager() {
@@ -139,7 +139,7 @@ export function StreamsManager() {
               </div>
             </Field>
             {viewMode !== "free" && (
-              <Field label={viewMode === "monthly" ? "Monthly price (USDC)" : "Unlock price (USDC)"}>
+              <Field label={viewMode === "monthly" ? "30-day pass price (USDC)" : "Unlock price (USDC)"}>
                 <div className="flex items-center gap-2 rounded-[12px] border border-white/12 bg-white/[0.05] px-3">
                   <span className="text-muted">$</span>
                   <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" className="h-[44px] flex-1 bg-transparent text-[14px] text-white focus:outline-none" placeholder="0" />

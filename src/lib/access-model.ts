@@ -46,6 +46,7 @@ const GRANT_KINDS: readonly ChannelGrantKind[] = ["permanent", "fixed_term", "re
 const ONE_TIME_POLICIES = new Set<ContentAccessPolicy>(["one_time_only", "members_or_one_time"]);
 
 export const POSTGRES_BIGINT_MAX = 9223372036854775807n;
+export const POSTGRES_INTEGER_MAX = 2147483647;
 
 function plainRecord(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
@@ -126,7 +127,7 @@ export function validatePlan(input: unknown): ValidationResult<ValidatedPlanTerm
         },
       };
     }
-    if (!Number.isSafeInteger(record.durationDays) || Number(record.durationDays) <= 0) {
+    if (!Number.isSafeInteger(record.durationDays) || Number(record.durationDays) <= 0 || Number(record.durationDays) > POSTGRES_INTEGER_MAX) {
       return { ok: false, error: "invalid_duration_days" };
     }
     return {

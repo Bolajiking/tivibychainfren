@@ -21,7 +21,7 @@ const MAX_VIDEO_BYTES = 5 * 1024 * 1024 * 1024;
 const MODES: { id: ViewMode; label: string }[] = [
   { id: "free", label: "Free" },
   { id: "one-time", label: "Pay-per-view" },
-  { id: "monthly", label: "Members" },
+  { id: "monthly", label: "30-day channel pass" },
 ];
 
 export function VideoManager() {
@@ -303,7 +303,7 @@ export function VideoManager() {
                   <div className="mt-2 flex items-center gap-2 rounded-[12px] border border-white/12 bg-white/[0.05] px-3.5">
                     <span className="text-muted">$</span>
                     <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))} inputMode="decimal" placeholder="0" className="h-11 flex-1 bg-transparent text-sm text-white placeholder:text-faint focus:outline-none" />
-                    <span className="text-[11px] text-faint">{viewMode === "monthly" ? "/mo" : "once"} · USDC</span>
+                    <span className="text-[11px] text-faint">{viewMode === "monthly" ? "30 days" : "once"} · USDC</span>
                   </div>
                 )}
               </div>
@@ -485,7 +485,7 @@ function EditDialog({ video, onClose, onSave }: { video: Video | null; onClose: 
               <div className="flex items-center gap-2 rounded-[12px] border border-white/12 bg-white/[0.05] px-3.5">
                 <span className="text-muted">$</span>
                 <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))} inputMode="decimal" className="h-11 flex-1 bg-transparent text-sm text-white focus:outline-none" />
-                <span className="text-[11px] text-faint">{viewMode === "monthly" ? "/mo" : "once"}</span>
+                <span className="text-[11px] text-faint">{viewMode === "monthly" ? "30 days · no auto-renewal" : "once"}</span>
               </div>
             )}
           </div>

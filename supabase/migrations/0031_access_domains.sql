@@ -53,6 +53,18 @@ create table if not exists channel_access_plans (
   constraint channel_access_plans_creator_identity unique (creator_id, plan_id, revision)
 );
 
+create table if not exists creator_payout_settings (
+  creator_id text primary key references creators(creator_id) on delete cascade,
+  payout_recipient text not null,
+  updated_at timestamptz not null default now(),
+  constraint creator_payout_settings_creator_wallet check (
+    creator_id = lower(creator_id) and creator_id ~ '^0x[0-9a-f]{40}$'
+  ),
+  constraint creator_payout_settings_recipient_wallet check (
+    payout_recipient = lower(payout_recipient) and payout_recipient ~ '^0x[0-9a-f]{40}$'
+  )
+);
+
 create table if not exists channel_access_grants (
   id uuid primary key default gen_random_uuid(),
   creator_id text not null references creators(creator_id) on delete cascade,
@@ -211,6 +223,8 @@ create table if not exists access_feature_state (
 -- covered by a leading unique/primary-key column set.
 create index if not exists channel_access_plans_creator_idx
   on channel_access_plans(creator_id, status);
+create unique index if not exists channel_access_plans_one_active_revision_idx
+  on channel_access_plans(creator_id, plan_id) where status = 'active';
 create index if not exists channel_access_grants_member_idx
   on channel_access_grants(member_address, status, expires_at);
 -- Preserve expired/cancelled history while allowing only one access-bearing
@@ -267,6 +281,11 @@ begin
     end if;
     return old;
   end if;
+  if old.published_at is not null
+    and new.status is distinct from old.status
+    and not (old.status = 'active' and new.status = 'archived') then
+    raise exception 'invalid channel access plan lifecycle transition';
+  end if;
   if old.published_at is not null and (
     new.id is distinct from old.id
     or new.plan_id is distinct from old.plan_id
@@ -294,6 +313,203 @@ before update or delete on channel_access_plans
 for each row execute function protect_published_channel_access_plan_revision();
 revoke all on function protect_published_channel_access_plan_revision() from public, anon, authenticated;
 grant execute on function protect_published_channel_access_plan_revision() to service_role;
+
+-- Publish creates a new immutable revision and archives the prior sellable
+-- revision in one transaction. Identity and payout are supplied only by the
+-- authenticated server route; clients cannot call this RPC.
+create or replace function publish_channel_access_plan(
+  p_creator_id text,
+  p_plan_id uuid,
+  p_name text,
+  p_description text,
+  p_billing_kind text,
+  p_duration_kind text,
+  p_duration_days integer,
+  p_recurring_interval text,
+  p_amount_usdc_units bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_revision bigint;
+  v_payout_recipient text;
+  v_row channel_access_plans%rowtype;
+begin
+  if p_creator_id <> lower(p_creator_id) or p_creator_id !~ '^0x[0-9a-f]{40}$' then
+    raise exception 'invalid plan identity';
+  end if;
+  if not exists (select 1 from creators where creator_id = p_creator_id) then
+    raise exception 'creator not found';
+  end if;
+  if exists (select 1 from channel_access_plans where plan_id = p_plan_id and creator_id <> p_creator_id) then
+    raise exception 'plan belongs to another creator';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(p_creator_id || ':channel-plans', 0));
+  select coalesce((select payout_recipient from creator_payout_settings where creator_id = p_creator_id), p_creator_id)
+    into v_payout_recipient;
+  select coalesce(max(revision), 0) + 1 into v_revision
+  from channel_access_plans
+  where creator_id = p_creator_id and plan_id = p_plan_id;
+
+  update channel_access_plans
+  set status = 'archived', updated_at = now()
+  where creator_id = p_creator_id and plan_id = p_plan_id and status = 'active';
+
+  insert into channel_access_plans (
+    plan_id, revision, creator_id, name, description, status,
+    billing_kind, duration_kind, duration_days, recurring_interval,
+    amount_usdc_units, payout_recipient, published_at
+  ) values (
+    p_plan_id, v_revision, p_creator_id, trim(p_name), nullif(trim(p_description), ''), 'active',
+    p_billing_kind, p_duration_kind, p_duration_days, p_recurring_interval,
+    p_amount_usdc_units, v_payout_recipient, now()
+  ) returning * into v_row;
+
+  return to_jsonb(v_row);
+end;
+$$;
+revoke all on function publish_channel_access_plan(text, uuid, text, text, text, text, integer, text, bigint) from public, anon, authenticated;
+grant execute on function publish_channel_access_plan(text, uuid, text, text, text, text, integer, text, bigint) to service_role;
+
+create or replace function archive_channel_access_plan(
+  p_creator_id text,
+  p_plan_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_changed bigint;
+begin
+  perform pg_advisory_xact_lock(hashtextextended(p_creator_id || ':channel-plans', 0));
+  update channel_access_plans
+  set status = 'archived', updated_at = now()
+  where creator_id = p_creator_id and plan_id = p_plan_id and status = 'active';
+  get diagnostics v_changed = row_count;
+  return v_changed > 0;
+end;
+$$;
+revoke all on function archive_channel_access_plan(text, uuid) from public, anon, authenticated;
+grant execute on function archive_channel_access_plan(text, uuid) to service_role;
+
+create or replace function archive_all_channel_access_plans(p_creator_id text)
+returns bigint
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_changed bigint;
+begin
+  perform pg_advisory_xact_lock(hashtextextended(p_creator_id || ':channel-plans', 0));
+  update channel_access_plans
+  set status = 'archived', updated_at = now()
+  where creator_id = p_creator_id and status = 'active';
+  get diagnostics v_changed = row_count;
+  return v_changed;
+end;
+$$;
+revoke all on function archive_all_channel_access_plans(text) from public, anon, authenticated;
+grant execute on function archive_all_channel_access_plans(text) to service_role;
+
+create or replace function change_creator_payout_recipient(p_creator_id text, p_payout_recipient text)
+returns bigint
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_current text;
+  v_revision bigint;
+  v_changed bigint := 0;
+  v_plan channel_access_plans%rowtype;
+begin
+  if p_creator_id <> lower(p_creator_id) or p_creator_id !~ '^0x[0-9a-f]{40}$'
+    or p_payout_recipient <> lower(p_payout_recipient) or p_payout_recipient !~ '^0x[0-9a-f]{40}$' then
+    raise exception 'invalid payout identity';
+  end if;
+  if not exists (select 1 from creators where creator_id = p_creator_id) then
+    raise exception 'creator not found';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_creator_id || ':channel-plans', 0));
+  select coalesce((select payout_recipient from creator_payout_settings where creator_id = p_creator_id), p_creator_id)
+    into v_current;
+  if v_current = p_payout_recipient then return 0; end if;
+
+  insert into creator_payout_settings (creator_id, payout_recipient, updated_at)
+  values (p_creator_id, p_payout_recipient, now())
+  on conflict (creator_id) do update
+    set payout_recipient = excluded.payout_recipient, updated_at = excluded.updated_at;
+
+  for v_plan in
+    select * from channel_access_plans
+    where creator_id = p_creator_id and status = 'active'
+    order by plan_id for update
+  loop
+    update channel_access_plans set status = 'archived', updated_at = now() where id = v_plan.id;
+    select coalesce(max(revision), 0) + 1 into v_revision
+      from channel_access_plans where creator_id = p_creator_id and plan_id = v_plan.plan_id;
+    insert into channel_access_plans (
+      plan_id, revision, creator_id, name, description, status,
+      billing_kind, duration_kind, duration_days, recurring_interval,
+      amount_usdc_units, payout_recipient, published_at
+    ) values (
+      v_plan.plan_id, v_revision, v_plan.creator_id, v_plan.name, v_plan.description, 'active',
+      v_plan.billing_kind, v_plan.duration_kind, v_plan.duration_days, v_plan.recurring_interval,
+      v_plan.amount_usdc_units, p_payout_recipient, now()
+    );
+    v_changed := v_changed + 1;
+  end loop;
+  return v_changed;
+end;
+$$;
+revoke all on function change_creator_payout_recipient(text, text) from public, anon, authenticated;
+grant execute on function change_creator_payout_recipient(text, text) to service_role;
+
+create or replace function get_creator_payout_recipient(p_creator_id text)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce((select payout_recipient from creator_payout_settings where creator_id = p_creator_id), p_creator_id);
+$$;
+revoke all on function get_creator_payout_recipient(text) from public, anon, authenticated;
+grant execute on function get_creator_payout_recipient(text) to service_role;
+
+-- Return bigint amounts as text so the API never loses USDC precision in JSON.
+create or replace function get_channel_access_plans(p_creator_id text, p_include_archived boolean default false)
+returns table (
+  plan_id uuid, revision bigint, creator_id text, payout_recipient text,
+  name text, description text, status text, billing_kind text,
+  duration_kind text, duration_days integer, recurring_interval text,
+  amount_usdc_units text, published_at timestamptz, created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p.plan_id, p.revision, p.creator_id, p.payout_recipient,
+    p.name, p.description, p.status, p.billing_kind,
+    p.duration_kind, p.duration_days, p.recurring_interval,
+    p.amount_usdc_units::text, p.published_at, p.created_at
+  from channel_access_plans p
+  where p.creator_id = p_creator_id
+    and p.published_at is not null
+    and ((not p_include_archived and p.status = 'active')
+      or (p_include_archived and p.status in ('active', 'archived')))
+  order by p.created_at desc, p.revision desc;
+$$;
+revoke all on function get_channel_access_plans(text, boolean) from public, anon, authenticated;
+grant execute on function get_channel_access_plans(text, boolean) to service_role;
 
 create or replace function protect_content_access_policy_revision()
 returns trigger
@@ -728,6 +944,7 @@ on conflict (source_table, source_key, reason) do nothing;
 -- only narrow projections and service-role mutation paths.
 alter table channel_follows enable row level security;
 alter table channel_access_plans enable row level security;
+alter table creator_payout_settings enable row level security;
 alter table channel_access_grants enable row level security;
 alter table livestream_access_events enable row level security;
 alter table content_access_policies enable row level security;
@@ -737,6 +954,7 @@ alter table access_feature_state enable row level security;
 
 revoke all on channel_follows from public, anon, authenticated;
 revoke all on channel_access_plans from public, anon, authenticated;
+revoke all on creator_payout_settings from public, anon, authenticated;
 revoke all on channel_access_grants from public, anon, authenticated;
 revoke all on livestream_access_events from public, anon, authenticated;
 revoke all on content_access_policies from public, anon, authenticated;
@@ -746,6 +964,7 @@ revoke all on access_feature_state from public, anon, authenticated;
 
 grant all on channel_follows to service_role;
 grant all on channel_access_plans to service_role;
+grant all on creator_payout_settings to service_role;
 grant all on channel_access_grants to service_role;
 grant all on livestream_access_events to service_role;
 grant all on content_access_policies to service_role;

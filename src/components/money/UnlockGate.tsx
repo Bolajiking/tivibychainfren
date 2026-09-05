@@ -72,7 +72,7 @@ export function UnlockGate({
     <>
       <Sheet open={open} onOpenChange={close} title="Choose how to watch">
         {phase === "preparing" || phase === "confirming" ? (
-          <PaymentProgress phase={phase} amountUsd={amount} label={door === "monthly" ? "membership" : "unlock"} />
+          <PaymentProgress phase={phase} amountUsd={amount} label={door === "monthly" ? "30-day pass" : "unlock"} />
         ) : phase === "success" && recoveryReceipt ? (
           <div className="pb-2">
             <div className="font-display text-[20px] font-semibold">Payment received</div>
@@ -85,8 +85,8 @@ export function UnlockGate({
         ) : phase === "success" ? (
           <div className="pb-2">
             <SuccessBurst
-              title={door === "monthly" ? "Membership active" : "Unlocked"}
-              subtitle={door === "monthly" ? `You're in for every ${creatorName} drop` : "Access is ready"}
+              title={door === "monthly" ? "30-day access active" : "Unlocked"}
+              subtitle={door === "monthly" ? `Your ${creatorName} channel pass is ready` : "Access is ready"}
               tone="green"
             />
             <Button size="lg" className="w-full" onClick={() => close(false)}>Watch now</Button>
@@ -125,24 +125,22 @@ export function UnlockGate({
               )}
             >
               <div>
-                <div className="text-[13.5px] font-semibold text-ink-soft">Become a member</div>
-                <div className="mt-0.5 text-[11.5px] text-muted">Every stream, the replays, the chat</div>
+                <div className="text-[13.5px] font-semibold text-ink-soft">30-day channel pass</div>
+                <div className="mt-0.5 text-[11.5px] text-muted">One payment · does not renew automatically</div>
               </div>
               <div className="receipt text-[19px] text-ink-soft">
                 ${monthlyAmount.toFixed(2)}
-                <span className="text-[11px] text-faint">/mo</span>
+                <span className="text-[11px] text-faint"> / 30 days</span>
               </div>
             </button>
 
             <Button size="lg" className="mt-3.5 w-full" onClick={() => setStep("checkout")}>Continue</Button>
-            <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-faint">
-              <Lock className="size-3" /> Cancel anytime
-            </div>
+            <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-faint"><Lock className="size-3" /> Secure one-time payment</div>
           </>
         ) : (
           <>
             <div className="font-display text-[20px] font-semibold tracking-[-0.01em]">
-              {door === "monthly" ? `Join ${creatorName}` : `Unlock this ${contentNoun}`}
+              {door === "monthly" ? `Get 30-day access to ${creatorName}` : `Unlock this ${contentNoun}`}
             </div>
             <div className="mt-1 text-[12px] text-muted">
               goes directly to {creatorName} · <span className="receipt">0%</span> platform cut
@@ -150,7 +148,7 @@ export function UnlockGate({
             <div className="mt-3.5 flex items-center justify-between border-y border-white/[0.07] py-3.5">
               <span className="text-[12.5px] text-muted">Total</span>
               <span className="receipt text-[21px] text-ink-soft">
-                ${amount.toFixed(2)}{door === "monthly" && <span className="text-[12px] text-faint">/mo</span>}
+                ${amount.toFixed(2)}{door === "monthly" && <span className="text-[12px] text-faint"> · 30 days</span>}
               </span>
             </div>
 
@@ -168,7 +166,7 @@ export function UnlockGate({
             ) : (
               <>
                 <Button size="lg" className="mt-3.5 w-full" onClick={pay} disabled={isBusy}>
-                  {door === "monthly" ? "Confirm membership" : "Unlock"} ·&nbsp;
+                  {door === "monthly" ? "Buy 30-day pass" : "Unlock"} ·&nbsp;
                   <span className="receipt">${amount.toFixed(2)}</span>
                 </Button>
                 {error && <PaymentFailure className="mt-3" onRetry={pay} retryDisabled={isBusy} />}
@@ -178,7 +176,7 @@ export function UnlockGate({
         )}
       </Sheet>
 
-      <FundSheet open={fundOpen} onOpenChange={setFundOpen} needFor={amount} actionLabel={door === "monthly" ? "join" : "unlock"} onFunded={() => { reset(); pay(); }} />
+      <FundSheet open={fundOpen} onOpenChange={setFundOpen} needFor={amount} actionLabel={door === "monthly" ? "buy pass" : "unlock"} onFunded={() => { reset(); pay(); }} />
     </>
   );
 }

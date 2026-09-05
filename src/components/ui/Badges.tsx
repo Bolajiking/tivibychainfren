@@ -106,14 +106,14 @@ export function ViewerPill({ count, small, bare }: { count: number; small?: bool
   );
 }
 
-/** Gating badge: FREE / ONE-TIME / SUBS / $price */
+/** Gating badge: FREE / ONE-TIME / 30-DAY PASS / $price */
 export function GateBadge({ viewMode, amount }: { viewMode: ViewMode; amount: number }) {
   if (viewMode === "free") {
     return <Pill tone="muted">FREE</Pill>;
   }
   return (
     <span className="inline-flex gap-1.5">
-      <Pill tone="muted">{viewMode === "monthly" ? "MONTHLY" : "ONE-TIME"}</Pill>
+      <Pill tone="muted">{viewMode === "monthly" ? "30-DAY PASS" : "ONE-TIME"}</Pill>
       <Pill tone="beam">{formatPrice(amount)}</Pill>
     </span>
   );

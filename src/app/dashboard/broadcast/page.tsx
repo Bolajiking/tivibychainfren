@@ -463,7 +463,7 @@ export default function Broadcast() {
           <select value={viewMode} onChange={(e) => setViewMode(e.target.value as ViewMode)} className="h-11 rounded-[12px] border border-white/12 bg-[#151518] px-3 text-sm text-white focus:border-beam focus:outline-none">
             <option value="free">Free</option>
             <option value="one-time">One-time</option>
-            <option value="monthly">Monthly</option>
+            <option value="monthly">30-day channel pass (one payment)</option>
           </select>
           <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))} disabled={viewMode === "free"} placeholder="Price" inputMode="decimal" className="h-11 rounded-[12px] border border-white/12 bg-white/[0.06] px-3 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none disabled:opacity-45" />
         </div>

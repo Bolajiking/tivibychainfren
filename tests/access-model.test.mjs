@@ -73,6 +73,14 @@ test("plan validation rejects contradictory duration and interval fields", () =>
   );
 });
 
+test("fixed durations fit the PostgreSQL integer column exactly", () => {
+  assert.equal(access.validatePlan({ billingKind: "one_time", durationKind: "fixed", durationDays: 2147483647, amountUsdcUnits: 1n }).ok, true);
+  assert.deepEqual(
+    access.validatePlan({ billingKind: "one_time", durationKind: "fixed", durationDays: 2147483648, amountUsdcUnits: 1n }),
+    { ok: false, error: "invalid_duration_days" },
+  );
+});
+
 test("plan amounts are positive exact USDC base-unit integers", () => {
   for (const amountUsdcUnits of [0n, -1n, 0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, Infinity, "500000"]) {
     assert.equal(
