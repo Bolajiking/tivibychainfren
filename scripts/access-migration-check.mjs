@@ -2,7 +2,7 @@
 /**
  * Unified-access migration verifier.
  *
- * Disposable mode applies every application migration through 0032 twice in a
+ * Disposable mode applies every application migration through 0033 twice in a
  * rollback-only transaction and verifies representative legacy backfills.
  * Live mode is read-only and checks invariants against an already migrated DB.
  */
@@ -11,12 +11,12 @@ import { spawnSync } from "node:child_process";
 
 const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
 const files = (await readdir(migrationsDir))
-  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0032_access_settlement.sql")
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0033_recurring_access.sql")
   .filter((name) => name !== "0009_channel_art_bucket.sql")
   .sort();
 
-if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql")) {
-  throw new Error("access migrations through 0032 are missing");
+if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql")) {
+  throw new Error("access migrations through 0033 are missing");
 }
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL || process.env.ACCESS_DATABASE_URL;
@@ -269,7 +269,8 @@ BEGIN
       'creator_payout_settings',
       'livestream_access_events', 'content_access_policies', 'content_entitlements',
       'content_replay_replacement_audit',
-      'access_migration_quarantine', 'access_feature_state'
+      'access_migration_quarantine', 'access_feature_state',
+      'recurring_payment_agreements', 'recurring_renewal_attempts'
     ]) AND NOT c.relrowsecurity;
   IF v_count <> 0 THEN RAISE EXCEPTION 'row level security missing: %', v_count; END IF;
 
@@ -283,7 +284,8 @@ BEGIN
       'creator_payout_settings',
       'livestream_access_events', 'content_access_policies', 'content_entitlements',
       'content_replay_replacement_audit',
-      'access_migration_quarantine', 'access_feature_state'
+      'access_migration_quarantine', 'access_feature_state',
+      'recurring_payment_agreements', 'recurring_renewal_attempts'
     ])
     AND (acl.grantee = 0 -- PUBLIC pseudo-role
       OR pg_get_userbyid(acl.grantee) in ('anon', 'authenticated'))
@@ -307,7 +309,14 @@ BEGIN
       'settle_channel_access_intent', 'settle_content_access_intent',
       'mark_access_payment_provisioned', 'mark_access_payment_provision_failure',
       'reject_access_payment_evidence', 'claim_pending_access_payments',
-      'access_settlement_integrity_version'
+      'access_settlement_integrity_version', 'reserve_recurring_agreement',
+      'activate_recurring_agreement', 'claim_due_recurring_agreements',
+      'begin_recurring_renewal_attempt', 'mark_recurring_charge_submitted',
+      'settle_recurring_renewal', 'fail_recurring_renewal',
+      'disable_recurring_agreement', 'confirm_recurring_revocation',
+      'claim_pending_recurring_revocations', 'request_channel_plan_transition',
+      'get_channel_viewer_access', 'retire_recurring_plan_revision',
+      'recurring_access_integrity_version'
     ])
     AND (acl.grantee = 0 OR pg_get_userbyid(acl.grantee) in ('anon', 'authenticated'))
     AND acl.privilege_type = 'EXECUTE';
@@ -321,7 +330,9 @@ BEGIN
     'content_entitlements_creator_idx', 'content_entitlements_resource_idx',
     'content_replay_replacement_audit_creator_idx',
     'access_migration_quarantine_status_idx', 'payment_intents_pending_access_idx',
-    'payment_intents_confirmed_tx_idx'
+    'payment_intents_confirmed_tx_idx', 'recurring_agreements_current_identity_idx',
+    'recurring_agreements_due_idx', 'recurring_agreements_privy_idx',
+    'recurring_renewal_attempts_period_key', 'recurring_renewal_attempts_tx_hash'
   ]) expected_index(name)
   WHERE to_regclass('public.' || expected_index.name) is null;
   IF v_count <> 0 THEN RAISE EXCEPTION 'access read/RLS indexes missing: %', v_count; END IF;
@@ -365,7 +376,20 @@ BEGIN
     ('payment_intents', 'payment_intents_subject_resource_kind_check', 'c'),
     ('payment_intents', 'payment_intents_provisioning_state_check', 'c'),
     ('payment_intents', 'payment_intents_subject_scope_check', 'c'),
-    ('payment_intents', 'payment_intents_confirmed_evidence_check', 'c')
+    ('payment_intents', 'payment_intents_confirmed_evidence_check', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_creator_wallet', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_member_wallet', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_payer_wallet', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_recipient_wallet', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_spender_wallet', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_token_wallet', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_permission_hash', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_revocation_hash', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_authorization_bound', 'c'),
+    ('recurring_payment_agreements', 'recurring_agreement_plan_revision', 'f'),
+    ('recurring_renewal_attempts', 'recurring_renewal_attempts_period', 'c'),
+    ('recurring_renewal_attempts', 'recurring_renewal_attempts_period_key', 'u'),
+    ('recurring_renewal_attempts', 'recurring_renewal_attempts_tx_hash', 'c')
   ) required(table_name, name, kind)
   LEFT JOIN pg_namespace ns ON ns.nspname = 'public'
   LEFT JOIN pg_class rel ON rel.relnamespace = ns.oid AND rel.relname = required.table_name
@@ -524,6 +548,9 @@ BEGIN
   IF access_settlement_integrity_version() <> 32 THEN
     RAISE EXCEPTION 'access settlement integrity version mismatch';
   END IF;
+  IF recurring_access_integrity_version() <> 33 THEN
+    RAISE EXCEPTION 'recurring access integrity version mismatch';
+  END IF;
 
   -- Resource creator quarantine parity: every resource excluded because its
   -- creator is malformed or absent has the exact review record it requires.
@@ -620,10 +647,11 @@ $access_invariants$;
 
 let sql;
 if (disposable) {
-  const before = files.filter((name) => name !== "0031_access_domains.sql" && name !== "0032_access_settlement.sql");
+  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql"].includes(name));
   const migrations = await Promise.all(before.map((name) => readFile(new URL(name, migrationsDir), "utf8")));
   const accessMigration = await readFile(new URL("0031_access_domains.sql", migrationsDir), "utf8");
   const settlementMigration = await readFile(new URL("0032_access_settlement.sql", migrationsDir), "utf8");
+  const recurringMigration = await readFile(new URL("0033_recurring_access.sql", migrationsDir), "utf8");
   sql = String.raw`
 BEGIN;
 DO $roles$ BEGIN
@@ -666,6 +694,8 @@ ${accessMigration}
 ${accessMigration}
 ${settlementMigration}
 ${settlementMigration}
+${recurringMigration}
+${recurringMigration}
 -- A wrong-table constraint-name fixture must not affect exact definition proof.
 ALTER TABLE channel_follows ADD CONSTRAINT content_access_policies_creator_wallet CHECK (true);
 -- Published plan revision immutability fixture and historical-grant coexistence.
@@ -1190,6 +1220,114 @@ BEGIN
   END IF;
 END
 $settlement_assertions$;
+
+INSERT INTO channel_access_plans (
+  plan_id,revision,creator_id,name,status,billing_kind,recurring_interval,
+  amount_usdc_units,payout_recipient,published_at
+) VALUES
+  ('11111111-1111-4111-8111-111111111111',1,'0x00000000000000000000000000000000000000a1',
+   'Monthly recurring fixture','active','recurring','monthly',2500000,
+   '0x00000000000000000000000000000000000000a1',now()),
+  ('22222222-2222-4222-8222-222222222222',1,'0x00000000000000000000000000000000000000a2',
+   'Annual recurring fixture','active','recurring','annual',30000000,
+   '0x00000000000000000000000000000000000000a2',now());
+
+DO $recurring_assertions$
+DECLARE
+  v_result jsonb;
+  v_agreement uuid;
+  v_attempt uuid;
+  v_paid_through timestamptz;
+BEGIN
+  v_result := reserve_recurring_agreement(
+    '0x00000000000000000000000000000000000000a1',
+    '0x00000000000000000000000000000000000000e1',
+    'did:privy:recurring-fixture-1',
+    '0x00000000000000000000000000000000000000e2',
+    '11111111-1111-4111-8111-111111111111',1,
+    '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    '0x00000000000000000000000000000000000000e3',
+    '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',2500000,
+    now(),now()+interval '12 months'
+  );
+  IF v_result->>'outcome' <> 'reserved' THEN
+    RAISE EXCEPTION 'recurring reservation failed: %',v_result;
+  END IF;
+  v_agreement := (v_result->>'agreement_id')::uuid;
+  v_result := begin_recurring_renewal_attempt(v_agreement);
+  IF v_result->>'outcome' <> 'charge' THEN RAISE EXCEPTION 'initial recurring charge was not due: %',v_result; END IF;
+  v_attempt := (v_result->>'attempt_id')::uuid;
+  IF NOT mark_recurring_charge_submitted(v_attempt,'fixture-charge-1',
+    '0x1111111111111111111111111111111111111111111111111111111111111111') THEN
+    RAISE EXCEPTION 'recurring charge submission was not recorded';
+  END IF;
+  v_result := settle_recurring_renewal(v_attempt,
+    '0x1111111111111111111111111111111111111111111111111111111111111111',now());
+  IF v_result->>'outcome' <> 'settled' THEN RAISE EXCEPTION 'recurring settlement failed: %',v_result; END IF;
+  SELECT paid_through INTO v_paid_through FROM recurring_payment_agreements WHERE id=v_agreement;
+  IF v_paid_through <= now()+interval '29 days'
+    OR NOT EXISTS(SELECT 1 FROM channel_access_grants WHERE creator_id='0x00000000000000000000000000000000000000a1'
+      AND member_address='0x00000000000000000000000000000000000000e1' AND grant_kind='recurring_term' AND status='active')
+    OR NOT EXISTS(SELECT 1 FROM settled_payments WHERE tx_hash='0x1111111111111111111111111111111111111111111111111111111111111111') THEN
+    RAISE EXCEPTION 'recurring settlement did not produce the exact durable access scope';
+  END IF;
+  v_result := settle_recurring_renewal(v_attempt,
+    '0x1111111111111111111111111111111111111111111111111111111111111111',now());
+  IF v_result->>'outcome' <> 'settled' THEN RAISE EXCEPTION 'recurring settlement was not idempotent'; END IF;
+
+  v_result := disable_recurring_agreement(v_agreement,'0x00000000000000000000000000000000000000e1');
+  IF v_result->>'outcome' <> 'cancellation_pending' OR (v_result->>'paid_through')::timestamptz <> v_paid_through THEN
+    RAISE EXCEPTION 'recurring cancellation did not preserve paid-through: %',v_result;
+  END IF;
+  v_result := confirm_recurring_revocation(v_agreement,
+    '0x2222222222222222222222222222222222222222222222222222222222222222');
+  IF v_result->>'outcome' <> 'cancelled'
+    OR NOT EXISTS(SELECT 1 FROM channel_access_grants WHERE creator_id='0x00000000000000000000000000000000000000a1'
+      AND member_address='0x00000000000000000000000000000000000000e1' AND paid_through=v_paid_through) THEN
+    RAISE EXCEPTION 'confirmed revocation shortened paid access';
+  END IF;
+
+  v_result := reserve_recurring_agreement(
+    '0x00000000000000000000000000000000000000a2',
+    '0x00000000000000000000000000000000000000e4',
+    'did:privy:recurring-fixture-2',
+    '0x00000000000000000000000000000000000000e5',
+    '22222222-2222-4222-8222-222222222222',1,
+    '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    '0x00000000000000000000000000000000000000e3',
+    '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',30000000,
+    now(),now()+interval '12 months'
+  );
+  v_agreement := (v_result->>'agreement_id')::uuid;
+  v_result := begin_recurring_renewal_attempt(v_agreement);
+  v_attempt := (v_result->>'attempt_id')::uuid;
+  v_result := fail_recurring_renewal(v_attempt,'provider_unavailable');
+  IF v_result->>'outcome' <> 'grace'
+    OR NOT EXISTS(SELECT 1 FROM recurring_payment_agreements WHERE id=v_agreement AND state='grace'
+      AND grace_ends_at > now()+interval '6 days') THEN
+    RAISE EXCEPTION 'failed renewal did not enter seven-day grace: %',v_result;
+  END IF;
+
+  v_result := reserve_recurring_agreement(
+    '0x00000000000000000000000000000000000000a1',
+    '0x00000000000000000000000000000000000000f9',
+    'did:privy:permanent-fixture',null,
+    '11111111-1111-4111-8111-111111111111',1,null,null,null,null,null,null,null
+  );
+  IF v_result->>'outcome' <> 'permanent_access' THEN RAISE EXCEPTION 'permanent access did not suppress recurring checkout'; END IF;
+
+  v_result := retire_recurring_plan_revision(
+    '0x00000000000000000000000000000000000000a1',
+    '11111111-1111-4111-8111-111111111111',1,now()+interval '31 days');
+  IF v_result->>'outcome' <> 'retirement_scheduled'
+    OR NOT EXISTS(SELECT 1 FROM channel_access_plans WHERE plan_id='11111111-1111-4111-8111-111111111111'
+      AND revision=1 AND status='archived' AND retirement_notice_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'recurring retirement notice failed: %',v_result;
+  END IF;
+END
+$recurring_assertions$;
 ROLLBACK;
 DO $rollback_assertion$ BEGIN
   IF to_regclass('public.channel_follows') IS NOT NULL THEN

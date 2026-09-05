@@ -16,9 +16,11 @@
     "test:commerce-db": "node --test tests/commerce-db-integration.test.mjs && node scripts/commerce-db-integration.mjs",
     "test:access-db": "node --test tests/access-migrations.test.mjs && node scripts/access-migration-check.mjs",
     "payments:preflight": "node scripts/payment-mainnet-preflight.mjs",
+    "recurring:preflight": "node scripts/recurring-mainnet-preflight.mjs --execute-sandbox",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@base-org/account": "^2.5.10",
     "@livepeer/core-web": "^4.2.8",
     "@livepeer/react": "^4.3.6",
     "@privy-io/node": "^0.21.0",

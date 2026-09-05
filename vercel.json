@@ -3,6 +3,10 @@
     {
       "path": "/api/internal/payments/reconcile",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/internal/memberships/renew",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

@@ -116,8 +116,11 @@ export function toPublicChannelPlans(
     }));
 }
 
-/** Remains fail-closed until Task 9's recurring preflight is implemented. */
-export const recurringCheckoutAvailable = false;
+/** Remains fail-closed until every server-only recurring dependency is configured. */
+export const recurringCheckoutAvailable = process.env.RECURRING_MAINNET_ENABLED === "true"
+  && /^0x[0-9a-fA-F]{40}$/.test(process.env.BASE_SUBSCRIPTION_OWNER_ADDRESS ?? "")
+  && Boolean(process.env.CDP_API_KEY_ID && process.env.CDP_API_KEY_SECRET && process.env.CDP_WALLET_SECRET && process.env.PAYMASTER_URL)
+  && (process.env.CRON_SECRET?.length ?? 0) >= 32;
 
 export function channelPlanRpcInput(creatorId: string, planId: string, input: ChannelPlanInput) {
   return {
