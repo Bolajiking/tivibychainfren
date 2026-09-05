@@ -8,16 +8,13 @@ import { Button } from "@/components/ui/Button";
 import { Tile } from "@/components/ui/Media";
 import { GateBadge, LivePill } from "@/components/ui/Badges";
 import { DashboardShell, DashboardEmpty, Panel, useCreatorProfile, fallbackStream, PageSkeleton } from "@/components/dashboard/DashboardScaffold";
+import { ContentPolicyControls, contentPolicyRequest, usdcUnitsToDollars } from "@/components/dashboard/ContentPolicyControls";
 import { updateCreatorStream } from "@/lib/creator-client";
+import { getContentPolicy, replaceCanonicalReplay } from "@/lib/content-policy-client";
+import type { ContentPolicyChoice } from "@/lib/content-policies";
 import { useSession } from "@/lib/store/session";
 import { formatCount } from "@/lib/cn";
-import type { Stream, ViewMode } from "@/lib/types";
-
-const MODES: { id: ViewMode; label: string; sub: string }[] = [
-  { id: "free", label: "Free", sub: "Anyone can watch" },
-  { id: "one-time", label: "Pay-per-view", sub: "One-time unlock" },
-  { id: "monthly", label: "30-day pass", sub: "One payment · no automatic renewal" },
-];
+import type { ContentAccessPolicy } from "@/lib/types";
 
 export function StreamsManager() {
   const user = useSession((s) => s.user);
@@ -27,8 +24,12 @@ export function StreamsManager() {
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("free");
+  const [policyChoice, setPolicyChoice] = useState<ContentPolicyChoice>("inherited");
+  const [inheritedPolicy, setInheritedPolicy] = useState<ContentAccessPolicy>("public");
   const [amount, setAmount] = useState("0");
+  const [includesReplay, setIncludesReplay] = useState(true);
+  const [canonicalReplayId, setCanonicalReplayId] = useState<string | null>(null);
+  const [pendingReplayId, setPendingReplayId] = useState<string | null>(null);
   const [record, setRecord] = useState(true);
   const [presets, setPresets] = useState("3, 5, 10, 25");
   const [saving, setSaving] = useState(false);
@@ -38,11 +39,33 @@ export function StreamsManager() {
     if (!stream) return;
     setTitle(stream.title ?? "");
     setDescription(stream.description ?? "");
-    setViewMode(stream.viewMode);
     setAmount(String(stream.amount ?? 0));
     setRecord(stream.record);
     setPresets((stream.donationPresets ?? [3, 5, 10, 25]).join(", "));
   }, [stream?.playbackId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const username = creator?.username;
+    const playbackId = stream?.playbackId;
+    if (!username || !playbackId) return;
+    let current = true;
+    void Promise.all([
+      getContentPolicy("livestream", playbackId),
+      fetch(`/api/channels/${encodeURIComponent(username)}/plans`, { cache: "no-store" })
+        .then((response) => response.json()).catch(() => null),
+    ]).then(([policy, planData]) => {
+      if (!current) return;
+      const channelDefault: ContentAccessPolicy = Array.isArray(planData?.plans) && planData.plans.length > 0 ? "members_only" : "public";
+      setInheritedPolicy(channelDefault);
+      if (policy?.resolutionState === "active" && policy.policy) {
+        setPolicyChoice(policy.policy);
+        setAmount(usdcUnitsToDollars(policy.amountUsdcUnits));
+        setIncludesReplay(policy.includesReplay !== false);
+        setCanonicalReplayId(policy.canonicalReplayId);
+      }
+    });
+    return () => { current = false; };
+  }, [creator?.username, stream?.playbackId]);
 
   if (loading) return <DashboardShell title="Streams" active="streams" creator={creator}><PageSkeleton /></DashboardShell>;
   if (!user || !creator || !stream) {
@@ -55,6 +78,8 @@ export function StreamsManager() {
 
   async function save() {
     if (!user || !stream) return;
+    const contentPolicy = contentPolicyRequest(policyChoice, inheritedPolicy, amount, includesReplay);
+    if (!contentPolicy) return toast.error("Set a valid one-time USDC price");
     setSaving(true);
     try {
       const donationPresets = presets
@@ -66,8 +91,7 @@ export function StreamsManager() {
           playbackId: stream.playbackId,
           title: title.trim() || stream.title,
           description: description.trim(),
-          viewMode,
-          amount: viewMode === "free" ? 0 : amount,
+          contentPolicy,
           donationPresets: donationPresets.length ? donationPresets : stream.donationPresets,
           record,
           currentStream: stream,
@@ -77,6 +101,25 @@ export function StreamsManager() {
       toast.success("Stream settings saved");
     } catch {
       toast.error("Couldn't save stream settings");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function setEventReplay(replayId: string) {
+    if (!user || !stream) return;
+    if (canonicalReplayId && canonicalReplayId !== replayId && pendingReplayId !== replayId) {
+      setPendingReplayId(replayId);
+      return;
+    }
+    setSaving(true);
+    try {
+      const policy = await replaceCanonicalReplay(stream.playbackId, replayId, user.walletAddress);
+      setCanonicalReplayId(policy.canonicalReplayId);
+      setPendingReplayId(null);
+      toast.success("Canonical event replay updated");
+    } catch {
+      toast.error("Couldn't update the event replay");
     } finally {
       setSaving(false);
     }
@@ -125,27 +168,8 @@ export function StreamsManager() {
               <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className={`${INPUT} resize-none`} placeholder="Tell viewers what to expect" />
             </Field>
             <Field label="Access">
-              <div className="grid grid-cols-3 gap-2">
-                {MODES.map((m) => (
-                  <button
-                    key={m.id}
-                    onClick={() => setViewMode(m.id)}
-                    className={`rounded-[12px] border px-2 py-2.5 text-left transition ${viewMode === m.id ? "border-beam bg-beam/[0.12]" : "border-white/10 bg-white/[0.03] hover:border-white/20"}`}
-                  >
-                    <div className="text-[12px] font-semibold text-white">{m.label}</div>
-                    <div className="mt-0.5 text-[9.5px] text-faint">{m.sub}</div>
-                  </button>
-                ))}
-              </div>
+              <ContentPolicyControls choice={policyChoice} onChoice={setPolicyChoice} inheritedPolicy={inheritedPolicy} amount={amount} onAmount={setAmount} livestream includesReplay={includesReplay} onIncludesReplay={setIncludesReplay} />
             </Field>
-            {viewMode !== "free" && (
-              <Field label={viewMode === "monthly" ? "30-day pass price (USDC)" : "Unlock price (USDC)"}>
-                <div className="flex items-center gap-2 rounded-[12px] border border-white/12 bg-white/[0.05] px-3">
-                  <span className="text-muted">$</span>
-                  <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" className="h-[44px] flex-1 bg-transparent text-[14px] text-white focus:outline-none" placeholder="0" />
-                </div>
-              </Field>
-            )}
             <Field label="Tip presets (USDC)">
               <input value={presets} onChange={(e) => setPresets(e.target.value)} className={INPUT} placeholder="3, 5, 10, 25" />
             </Field>
@@ -173,14 +197,19 @@ export function StreamsManager() {
           {recordings.length ? (
             <div className="flex flex-col gap-3">
               {recordings.slice(0, 6).map((v) => (
-                <Link key={v.playbackId} href="/dashboard/videos" className="flex items-center gap-3">
+                <div key={v.playbackId} className="flex items-center gap-3">
                   <div className="h-10 w-[62px] shrink-0 rounded-lg" style={{ background: `radial-gradient(80% 80% at 50% 40%,${v.thumbColor},#0a0a0c)` }} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[12px] font-semibold">{v.title}</div>
                     <div className="mt-0.5 text-[10px] text-faint">{formatCount(v.views)} views · {Math.round(v.durationSec / 60)} min</div>
                   </div>
                   <GateBadge viewMode={v.viewMode} amount={v.amount} />
-                </Link>
+                  {v.status === "ready" && (
+                    <button type="button" disabled={saving || canonicalReplayId === v.playbackId} onClick={() => { void setEventReplay(v.playbackId); }} className="rounded-lg border border-white/10 px-2 py-1 text-[9.5px] font-semibold text-muted disabled:opacity-50">
+                      {canonicalReplayId === v.playbackId ? "Current event replay" : pendingReplayId === v.playbackId ? "Confirm replacement" : "Set as event replay"}
+                    </button>
+                  )}
+                </div>
               ))}
             </div>
           ) : (

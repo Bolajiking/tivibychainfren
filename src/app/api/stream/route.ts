@@ -11,6 +11,7 @@ import {
   ensureJwtPlaybackPolicy,
   requiresJwtPolicyUpgrade,
 } from "@/lib/livepeer/policy-sync";
+import { publishCreatorContentPolicy } from "@/lib/content-policy-server";
 
 export async function PATCH(req: Request) {
   let body: unknown;
@@ -20,6 +21,9 @@ export async function PATCH(req: Request) {
     return bad("invalid_json");
   }
   const record = asRecord(body);
+  if ((record.viewMode !== undefined || record.amount !== undefined) && record.contentPolicy === undefined) {
+    return bad("content_policy_required");
+  }
 
   let owner;
   try {
@@ -54,7 +58,8 @@ export async function PATCH(req: Request) {
   if (!parsed.ok) return bad(parsed.error);
 
   const providerId = typeof currentRow.data.livepeer_id === "string" ? currentRow.data.livepeer_id : "";
-  if (requiresJwtPolicyUpgrade(currentRow.data.view_mode, parsed.value.viewMode, providerId)) {
+  const hasContentPolicy = record.contentPolicy !== undefined;
+  if ((hasContentPolicy && providerId) || requiresJwtPolicyUpgrade(currentRow.data.view_mode, parsed.value.viewMode, providerId)) {
     try {
       await ensureJwtPlaybackPolicy({ kind: "stream", providerId });
     } catch {
@@ -71,7 +76,19 @@ export async function PATCH(req: Request) {
     .single();
 
   if (error) return NextResponse.json({ ok: false, error: "stream_update_failed" }, { status: 500 });
-  return NextResponse.json({ ok: true, stream: rowToStream(data) });
+  let final = data;
+  if (hasContentPolicy) {
+    const policyResult = await publishCreatorContentPolicy(db, {
+      creatorId: owner.walletAddress,
+      resourceKind: "livestream",
+      resourceId: String(currentRow.data.playback_id),
+      policyInput: record.contentPolicy,
+    });
+    if (!policyResult.ok) return bad(policyResult.error);
+    final = (await db.from("streams").select("*").eq("playback_id", currentRow.data.playback_id).single()).data;
+  }
+  if (!final) return NextResponse.json({ ok: false, error: "stream_update_failed" }, { status: 500 });
+  return NextResponse.json({ ok: true, stream: rowToStream(final) });
 }
 
 function mockStream(value: unknown, creatorId: string): Stream {

@@ -191,6 +191,25 @@ create table if not exists content_entitlements (
       (creator_id, resource_kind, resource_id, offer_revision, livestream_event_id)
 );
 
+create table if not exists content_replay_replacement_audit (
+  id uuid primary key default gen_random_uuid(),
+  creator_id text not null references creators(creator_id) on delete restrict,
+  livestream_event_id uuid not null,
+  livestream_resource_id text not null check (length(trim(livestream_resource_id)) > 0),
+  previous_replay_id text,
+  new_replay_id text not null check (length(trim(new_replay_id)) > 0),
+  policy_offer_revision bigint not null check (policy_offer_revision > 0),
+  changed_at timestamptz not null default now(),
+  constraint content_replay_replacement_audit_creator_wallet check (
+    creator_id = lower(creator_id) and creator_id ~ '^0x[0-9a-f]{40}$'
+  ),
+  constraint content_replay_replacement_audit_event_scope foreign key
+    (creator_id, livestream_resource_id, livestream_event_id)
+    references livestream_access_events(creator_id, resource_id, id) on delete restrict,
+  constraint content_replay_replacement_audit_identity unique
+    (livestream_event_id, new_replay_id, policy_offer_revision)
+);
+
 create table if not exists access_migration_quarantine (
   id uuid primary key default gen_random_uuid(),
   source_table text not null check (source_table in ('subscriptions', 'streams', 'videos')),
@@ -250,6 +269,8 @@ create index if not exists content_entitlements_resource_idx
   on content_entitlements(resource_kind, resource_id, buyer_address);
 create index if not exists content_entitlements_policy_revision_idx
   on content_entitlements(creator_id, resource_kind, resource_id, source_offer_revision);
+create index if not exists content_replay_replacement_audit_creator_idx
+  on content_replay_replacement_audit(creator_id, changed_at desc);
 create index if not exists access_migration_quarantine_status_idx
   on access_migration_quarantine(status, reason);
 
@@ -543,6 +564,282 @@ before update or delete on content_access_policies
 for each row execute function protect_content_access_policy_revision();
 revoke all on function protect_content_access_policy_revision() from public, anon, authenticated;
 grant execute on function protect_content_access_policy_revision() to service_role;
+
+-- Snapshot the creator's current channel default exactly once, when a resource
+-- first enters the system. Later channel-plan changes never rewrite published
+-- content; only the explicit revision function below may change its policy.
+create or replace function ensure_content_access_policy(
+  p_creator_id text,
+  p_resource_kind text,
+  p_resource_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_creator_id text := lower(trim(p_creator_id));
+  v_event_id uuid;
+  v_policy text;
+  v_row content_access_policies%rowtype;
+begin
+  if v_creator_id !~ '^0x[0-9a-f]{40}$'
+    or p_resource_kind not in ('livestream', 'vod')
+    or length(trim(p_resource_id)) = 0 then
+    raise exception 'invalid content policy identity';
+  end if;
+  if (p_resource_kind = 'livestream' and not exists (
+      select 1 from streams where creator_id = v_creator_id and playback_id = p_resource_id
+    )) or (p_resource_kind = 'vod' and not exists (
+      select 1 from videos where creator_id = v_creator_id and playback_id = p_resource_id
+    )) then
+    raise exception 'content resource not found';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('content-policy:' || p_resource_kind || ':' || p_resource_id, 0));
+  select * into v_row from content_access_policies
+  where creator_id = v_creator_id and resource_kind = p_resource_kind
+    and resource_id = p_resource_id and is_current
+  for update;
+  if found then
+    return to_jsonb(v_row) || jsonb_build_object('amount_usdc_units', v_row.amount_usdc_units::text);
+  end if;
+
+  if p_resource_kind = 'livestream' then
+    insert into livestream_access_events (creator_id, resource_id)
+    values (v_creator_id, p_resource_id)
+    on conflict (creator_id, resource_id) do nothing;
+    select id into strict v_event_id from livestream_access_events
+      where creator_id = v_creator_id and resource_id = p_resource_id;
+  end if;
+  v_policy := case when exists (
+    select 1 from channel_access_plans
+    where creator_id = v_creator_id and status = 'active' and published_at is not null
+  ) then 'members_only' else 'public' end;
+
+  insert into content_access_policies (
+    creator_id, resource_kind, resource_id, policy, amount_usdc_units,
+    includes_replay, canonical_replay_id, livestream_event_id,
+    offer_revision, is_current, resolution_state
+  ) values (
+    v_creator_id, p_resource_kind, p_resource_id, v_policy, null,
+    case when p_resource_kind = 'livestream' then true else null end,
+    null, v_event_id, 1, true, 'active'
+  ) returning * into v_row;
+
+  if p_resource_kind = 'livestream' then
+    update streams set view_mode = (case when v_policy = 'public' then 'free' else 'monthly' end)::view_mode, amount = 0
+      where creator_id = v_creator_id and playback_id = p_resource_id;
+  else
+    update videos set view_mode = (case when v_policy = 'public' then 'free' else 'monthly' end)::view_mode, amount = 0
+      where creator_id = v_creator_id and playback_id = p_resource_id;
+  end if;
+  return to_jsonb(v_row) || jsonb_build_object('amount_usdc_units', null);
+end;
+$$;
+revoke all on function ensure_content_access_policy(text, text, text) from public, anon, authenticated;
+grant execute on function ensure_content_access_policy(text, text, text) to service_role;
+
+create or replace function initialize_content_access_policy()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform ensure_content_access_policy(new.creator_id, tg_argv[0], new.playback_id);
+  return new;
+end;
+$$;
+drop trigger if exists streams_content_access_policy_after_insert on streams;
+create trigger streams_content_access_policy_after_insert
+after insert on streams for each row
+execute function initialize_content_access_policy('livestream');
+drop trigger if exists videos_content_access_policy_after_insert on videos;
+create trigger videos_content_access_policy_after_insert
+after insert on videos for each row
+execute function initialize_content_access_policy('vod');
+revoke all on function initialize_content_access_policy() from public, anon, authenticated;
+grant execute on function initialize_content_access_policy() to service_role;
+
+create or replace function publish_content_access_policy(
+  p_creator_id text,
+  p_resource_kind text,
+  p_resource_id text,
+  p_policy text,
+  p_amount_usdc_units bigint,
+  p_includes_replay boolean
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_creator_id text := lower(trim(p_creator_id));
+  v_current content_access_policies%rowtype;
+  v_row content_access_policies%rowtype;
+  v_revision bigint;
+  v_legacy_mode view_mode;
+  v_legacy_amount numeric;
+begin
+  if p_policy not in ('public', 'members_only', 'one_time_only', 'members_or_one_time')
+    or (p_policy in ('public', 'members_only') and p_amount_usdc_units is not null)
+    or (p_policy in ('one_time_only', 'members_or_one_time') and coalesce(p_amount_usdc_units, 0) <= 0)
+    or (p_resource_kind = 'vod' and p_includes_replay is not null)
+    or (p_resource_kind = 'livestream' and p_includes_replay is null) then
+    raise exception 'invalid content policy terms';
+  end if;
+  perform ensure_content_access_policy(v_creator_id, p_resource_kind, p_resource_id);
+  perform pg_advisory_xact_lock(hashtextextended('content-policy:' || p_resource_kind || ':' || p_resource_id, 0));
+  select * into strict v_current from content_access_policies
+    where creator_id = v_creator_id and resource_kind = p_resource_kind
+      and resource_id = p_resource_id and is_current
+    for update;
+
+  if v_current.resolution_state = 'active'
+    and v_current.policy = p_policy
+    and v_current.amount_usdc_units is not distinct from p_amount_usdc_units
+    and v_current.includes_replay is not distinct from p_includes_replay then
+    return to_jsonb(v_current) || jsonb_build_object('amount_usdc_units', v_current.amount_usdc_units::text);
+  end if;
+
+  select coalesce(max(offer_revision), 0) + 1 into v_revision
+    from content_access_policies
+    where creator_id = v_creator_id and resource_kind = p_resource_kind and resource_id = p_resource_id;
+  update content_access_policies set is_current = false, updated_at = now() where id = v_current.id;
+  insert into content_access_policies (
+    creator_id, resource_kind, resource_id, policy, amount_usdc_units,
+    includes_replay, canonical_replay_id, livestream_event_id,
+    offer_revision, is_current, resolution_state
+  ) values (
+    v_creator_id, p_resource_kind, p_resource_id, p_policy, p_amount_usdc_units,
+    p_includes_replay, v_current.canonical_replay_id, v_current.livestream_event_id,
+    v_revision, true, 'active'
+  ) returning * into v_row;
+
+  v_legacy_mode := case when p_policy = 'public' then 'free'
+    when p_policy = 'members_only' then 'monthly' else 'one-time' end;
+  v_legacy_amount := coalesce(p_amount_usdc_units, 0)::numeric / 1000000;
+  if p_resource_kind = 'livestream' then
+    update streams set view_mode = v_legacy_mode, amount = v_legacy_amount
+      where creator_id = v_creator_id and playback_id = p_resource_id;
+  else
+    update videos set view_mode = v_legacy_mode, amount = v_legacy_amount
+      where creator_id = v_creator_id and playback_id = p_resource_id;
+  end if;
+  return to_jsonb(v_row) || jsonb_build_object('amount_usdc_units', v_row.amount_usdc_units::text);
+end;
+$$;
+revoke all on function publish_content_access_policy(text, text, text, text, bigint, boolean) from public, anon, authenticated;
+grant execute on function publish_content_access_policy(text, text, text, text, bigint, boolean) to service_role;
+
+create or replace function get_content_access_policy(p_resource_kind text, p_resource_id text)
+returns table (
+  resource_kind text, resource_id text, policy text, amount_usdc_units text,
+  includes_replay boolean, canonical_replay_id text, livestream_event_id uuid,
+  offer_revision bigint, resolution_state text, created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p.resource_kind, p.resource_id, p.policy, p.amount_usdc_units::text,
+    p.includes_replay, p.canonical_replay_id, p.livestream_event_id,
+    p.offer_revision, p.resolution_state, p.created_at
+  from content_access_policies p
+  where p.resource_kind = p_resource_kind and p.resource_id = p_resource_id and p.is_current;
+$$;
+revoke all on function get_content_access_policy(text, text) from public, anon, authenticated;
+grant execute on function get_content_access_policy(text, text) to service_role;
+
+create or replace function replace_content_canonical_replay(
+  p_creator_id text,
+  p_livestream_resource_id text,
+  p_new_replay_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_creator_id text := lower(trim(p_creator_id));
+  v_current content_access_policies%rowtype;
+  v_row content_access_policies%rowtype;
+  v_revision bigint;
+  v_phase text;
+  v_buyers text[] := '{}'::text[];
+begin
+  perform pg_advisory_xact_lock(hashtextextended('content-policy:livestream:' || p_livestream_resource_id, 0));
+  select * into strict v_current from content_access_policies
+    where creator_id = v_creator_id and resource_kind = 'livestream'
+      and resource_id = p_livestream_resource_id and is_current
+      and resolution_state = 'active'
+    for update;
+  if not exists (
+    select 1 from videos where creator_id = v_creator_id and playback_id = p_new_replay_id
+  ) then raise exception 'canonical replay not found'; end if;
+  if v_current.canonical_replay_id = p_new_replay_id then
+    return to_jsonb(v_current) || jsonb_build_object('amount_usdc_units', v_current.amount_usdc_units::text);
+  end if;
+
+  select coalesce(max(offer_revision), 0) + 1 into v_revision from content_access_policies
+    where creator_id = v_creator_id and resource_kind = 'livestream' and resource_id = p_livestream_resource_id;
+  if v_current.canonical_replay_id is not null then
+    update videos set disabled = true
+      where creator_id = v_creator_id and playback_id = v_current.canonical_replay_id;
+  end if;
+  update videos set disabled = false
+    where creator_id = v_creator_id and playback_id = p_new_replay_id;
+  update content_access_policies set is_current = false, updated_at = now() where id = v_current.id;
+  insert into content_access_policies (
+    creator_id, resource_kind, resource_id, policy, amount_usdc_units,
+    includes_replay, canonical_replay_id, livestream_event_id,
+    offer_revision, is_current, resolution_state
+  ) values (
+    v_creator_id, 'livestream', p_livestream_resource_id, v_current.policy,
+    v_current.amount_usdc_units, v_current.includes_replay, p_new_replay_id,
+    v_current.livestream_event_id, v_revision, true, 'active'
+  ) returning * into v_row;
+
+  select phase into strict v_phase from access_feature_state
+    where feature_key = 'unified_access' for share;
+  if v_phase <> 'legacy_rollback_closed' then
+    select coalesce(array_agg(distinct e.buyer_address), '{}'::text[]) into v_buyers
+    from content_entitlements e
+    join content_access_policies accepted
+      on accepted.creator_id = e.creator_id
+      and accepted.resource_kind = e.resource_kind
+      and accepted.resource_id = e.resource_id
+      and accepted.offer_revision = e.source_offer_revision
+      and accepted.livestream_event_id = e.livestream_event_id
+    where e.creator_id = v_creator_id
+      and e.resource_kind = 'livestream'
+      and e.resource_id = p_livestream_resource_id
+      and e.livestream_event_id = v_current.livestream_event_id
+      and accepted.includes_replay = true;
+    update videos v set paid_users = (
+      select coalesce(array_agg(distinct lower(wallet)), '{}'::text[])
+      from unnest(coalesce(v.paid_users, '{}'::text[]) || v_buyers) as buyer(wallet)
+      where lower(wallet) ~ '^0x[0-9a-f]{40}$'
+    ) where v.creator_id = v_creator_id and v.playback_id = p_new_replay_id;
+  end if;
+
+  insert into content_replay_replacement_audit (
+    creator_id, livestream_event_id, livestream_resource_id,
+    previous_replay_id, new_replay_id, policy_offer_revision
+  ) values (
+    v_creator_id, v_current.livestream_event_id, p_livestream_resource_id,
+    v_current.canonical_replay_id, p_new_replay_id, v_revision
+  );
+  return to_jsonb(v_row) || jsonb_build_object('amount_usdc_units', v_row.amount_usdc_units::text);
+end;
+$$;
+revoke all on function replace_content_canonical_replay(text, text, text) from public, anon, authenticated;
+grant execute on function replace_content_canonical_replay(text, text, text) to service_role;
 
 -- Start in compare mode. A later explicitly authorized release migration may
 -- advance this row; retries never move it forwards or backwards implicitly.
@@ -949,6 +1246,7 @@ alter table channel_access_grants enable row level security;
 alter table livestream_access_events enable row level security;
 alter table content_access_policies enable row level security;
 alter table content_entitlements enable row level security;
+alter table content_replay_replacement_audit enable row level security;
 alter table access_migration_quarantine enable row level security;
 alter table access_feature_state enable row level security;
 
@@ -959,6 +1257,7 @@ revoke all on channel_access_grants from public, anon, authenticated;
 revoke all on livestream_access_events from public, anon, authenticated;
 revoke all on content_access_policies from public, anon, authenticated;
 revoke all on content_entitlements from public, anon, authenticated;
+revoke all on content_replay_replacement_audit from public, anon, authenticated;
 revoke all on access_migration_quarantine from public, anon, authenticated;
 revoke all on access_feature_state from public, anon, authenticated;
 
@@ -969,5 +1268,6 @@ grant all on channel_access_grants to service_role;
 grant all on livestream_access_events to service_role;
 grant all on content_access_policies to service_role;
 grant all on content_entitlements to service_role;
+grant all on content_replay_replacement_audit to service_role;
 grant all on access_migration_quarantine to service_role;
 grant all on access_feature_state to service_role;

@@ -24,6 +24,9 @@ import {
 import dynamic from "next/dynamic";
 import { BroadcastChat } from "@/components/dashboard/BroadcastChat";
 import { GoLiveMoment } from "@/components/dashboard/GoLiveMoment";
+import { ContentPolicyControls, contentPolicyRequest, usdcUnitsToDollars } from "@/components/dashboard/ContentPolicyControls";
+import { getContentPolicy } from "@/lib/content-policy-client";
+import type { ContentPolicyChoice } from "@/lib/content-policies";
 
 // The browser broadcaster carries the whole WHIP/media stack — load it only
 // when the studio actually renders it, behind a stage-shaped skeleton.
@@ -43,7 +46,7 @@ import { MOCK_MODE } from "@/lib/config";
 import { canFeatureProduct, liveProductUnavailableReason } from "@/lib/product-availability";
 import { selectFeaturedProduct } from "@/lib/realtime-state";
 import { browserObsFallbackHandoff } from "@/lib/livepeer/obs-fallback";
-import type { Creator, CreatorProfilePayload, Product, Stream, ViewMode } from "@/lib/types";
+import type { ContentAccessPolicy, Creator, CreatorProfilePayload, Product, Stream } from "@/lib/types";
 
 export default function Broadcast() {
   const { user, creator: sessionCreator, setCreator } = useSession();
@@ -56,8 +59,10 @@ export default function Broadcast() {
   const [secs, setSecs] = useState(0);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("free");
+  const [policyChoice, setPolicyChoice] = useState<ContentPolicyChoice>("inherited");
+  const [inheritedPolicy, setInheritedPolicy] = useState<ContentAccessPolicy>("public");
   const [amount, setAmount] = useState("0");
+  const [includesReplay, setIncludesReplay] = useState(true);
   const [record, setRecord] = useState(true);
   const [pinnedProductId, setPinnedProductId] = useState<string | null>(null);
   const [ingest, setIngest] = useState<LiveIngest | null>(null);
@@ -132,12 +137,33 @@ export default function Broadcast() {
     if (!nextStream) return;
     setTitle(nextStream.title);
     setDescription(nextStream.description ?? "");
-    setViewMode(nextStream.viewMode);
     setAmount(String(nextStream.amount));
     setRecord(nextStream.record);
     setIngest(null);
     setKeyShown(false);
   }, [creator, payload?.stream]);
+
+  useEffect(() => {
+    const username = creator?.username;
+    const playbackId = stream?.playbackId;
+    if (!username || !playbackId) return;
+    let current = true;
+    void Promise.all([
+      getContentPolicy("livestream", playbackId),
+      fetch(`/api/channels/${encodeURIComponent(username)}/plans`, { cache: "no-store" })
+        .then((response) => response.json()).catch(() => null),
+    ]).then(([policy, planData]) => {
+      if (!current) return;
+      const channelDefault: ContentAccessPolicy = Array.isArray(planData?.plans) && planData.plans.length > 0 ? "members_only" : "public";
+      setInheritedPolicy(channelDefault);
+      if (policy?.resolutionState === "active" && policy.policy) {
+        setPolicyChoice(policy.policy);
+        setAmount(usdcUnitsToDollars(policy.amountUsdcUnits));
+        setIncludesReplay(policy.includesReplay !== false);
+      }
+    });
+    return () => { current = false; };
+  }, [creator?.username, stream?.playbackId]);
 
   useEffect(() => {
     return () => {
@@ -269,7 +295,7 @@ export default function Broadcast() {
     }, 1_200 * 2 ** attempt);
   }
 
-  async function saveStream(nextActive = live, opts?: { activationSource?: "livepeer_status"; quiet?: boolean }): Promise<boolean> {
+  async function saveStream(nextActive = live, opts?: { activationSource?: "livepeer_status"; quiet?: boolean; savePolicy?: boolean }): Promise<boolean> {
     if (!user || !creator || !stream) return false;
     // Guard: only confirmed ingest may make a stream publicly live.
     if (nextActive && !MOCK_MODE && opts?.activationSource !== "livepeer_status") {
@@ -281,6 +307,13 @@ export default function Broadcast() {
       return false;
     }
     const statusChanged = stream.isActive !== nextActive;
+    const contentPolicy = opts?.savePolicy
+      ? contentPolicyRequest(policyChoice, inheritedPolicy, amount, includesReplay)
+      : undefined;
+    if (opts?.savePolicy && !contentPolicy) {
+      toast.error("Set a valid one-time USDC price");
+      return false;
+    }
     setSavingStream(true);
     try {
       const updated = await updateCreatorStream(
@@ -288,8 +321,7 @@ export default function Broadcast() {
           playbackId: stream.playbackId,
           title,
           description,
-          viewMode,
-          amount: viewMode === "free" ? 0 : amount,
+          ...(contentPolicy ? { contentPolicy } : {}),
           isActive: nextActive,
           activationSource: opts?.activationSource,
           donationPresets: stream.donationPresets,
@@ -301,7 +333,6 @@ export default function Broadcast() {
       setStream(updated);
       setTitle(updated.title);
       setDescription(updated.description ?? "");
-      setViewMode(updated.viewMode);
       setAmount(String(updated.amount));
       setRecord(updated.record);
       if (!opts?.quiet) toast.success(statusChanged ? (nextActive ? "Stream is live" : "Stream ended") : "Setup saved");
@@ -459,19 +490,21 @@ export default function Broadcast() {
       <div className="flex flex-col gap-2.5">
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Stream title" className="h-11 rounded-[12px] border border-white/12 bg-white/[0.06] px-3 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
         <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="min-h-20 resize-none rounded-[12px] border border-white/12 bg-white/[0.06] px-3 py-2.5 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
-        <div className="grid grid-cols-2 gap-2">
-          <select value={viewMode} onChange={(e) => setViewMode(e.target.value as ViewMode)} className="h-11 rounded-[12px] border border-white/12 bg-[#151518] px-3 text-sm text-white focus:border-beam focus:outline-none">
-            <option value="free">Free</option>
-            <option value="one-time">One-time</option>
-            <option value="monthly">30-day channel pass (one payment)</option>
-          </select>
-          <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))} disabled={viewMode === "free"} placeholder="Price" inputMode="decimal" className="h-11 rounded-[12px] border border-white/12 bg-white/[0.06] px-3 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none disabled:opacity-45" />
-        </div>
+        <ContentPolicyControls
+          choice={policyChoice}
+          onChoice={setPolicyChoice}
+          inheritedPolicy={inheritedPolicy}
+          amount={amount}
+          onAmount={setAmount}
+          livestream
+          includesReplay={includesReplay}
+          onIncludesReplay={setIncludesReplay}
+        />
         <label className="flex h-10 items-center gap-2.5 rounded-[12px] border border-white/10 bg-white/[0.035] px-3 text-[12px] text-ink-dim">
           <input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} className="size-4 accent-[#40acff]" />
           Record replay
         </label>
-        <Button size="lg" onClick={() => saveStream(live)} disabled={savingStream}>
+        <Button size="lg" onClick={() => saveStream(live, { savePolicy: true })} disabled={savingStream}>
           {savingStream ? <Loader2 className="size-4 animate-spin" /> : <PackageCheck className="size-4" />}
           Save setup
         </Button>

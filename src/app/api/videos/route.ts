@@ -5,6 +5,7 @@ import { rowToVideo } from "@/lib/db/map";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { parseVideoDraftInput, videoDraftToRow, newVideoPlaybackId } from "@/lib/creator-videos";
 import { asRecord } from "@/lib/input-normalizers";
+import { publishCreatorContentPolicy } from "@/lib/content-policy-server";
 
 /**
  * Create a VOD draft row owned by the authenticated creator. The row is created
@@ -51,7 +52,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: classifyInsertError(error.code) }, { status: 500 });
   }
 
-  return NextResponse.json({ ok: true, video: rowToVideo(data) });
+  if (record.contentPolicy !== undefined) {
+    const policyResult = await publishCreatorContentPolicy(db, {
+      creatorId: owner.walletAddress,
+      resourceKind: "vod",
+      resourceId: playbackId,
+      policyInput: record.contentPolicy,
+    });
+    if (!policyResult.ok) return bad(policyResult.error);
+  }
+  const final = record.contentPolicy === undefined
+    ? data
+    : (await db.from("videos").select("*").eq("playback_id", playbackId).single()).data;
+  if (!final) return NextResponse.json({ ok: false, error: "video_write_failed" }, { status: 500 });
+  return NextResponse.json({ ok: true, video: rowToVideo(final) });
 }
 
 /**

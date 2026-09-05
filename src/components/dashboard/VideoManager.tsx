@@ -9,21 +9,18 @@ import { VisuallyHidden } from "@radix-ui/react-visually-hidden";
 import { CheckCircle2, Film, ImagePlus, Link as LinkIcon, Loader2, MoreVertical, Pencil, RefreshCw, Trash2, UploadCloud, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { DashboardShell } from "@/components/dashboard/DashboardScaffold";
+import { ContentPolicyControls, contentPolicyRequest, usdcUnitsToDollars } from "@/components/dashboard/ContentPolicyControls";
+import { getContentPolicy } from "@/lib/content-policy-client";
+import type { ContentPolicyChoice, PublicContentPolicy } from "@/lib/content-policies";
 import { useSession } from "@/lib/store/session";
 import { useHydrated } from "@/lib/store/useHydrated";
 import { getMyCreatorProfile } from "@/lib/profile-client";
 import { createVideoDraft, requestVodUpload, uploadToTus, syncVideoStatus, updateVideo, deleteVideo, uploadVideoThumbnail } from "@/lib/video-client";
 import { MOCK_MODE } from "@/lib/config";
-import type { Creator, CreatorProfilePayload, Video, ViewMode } from "@/lib/types";
+import type { ContentAccessPolicy, Creator, CreatorProfilePayload, Video } from "@/lib/types";
 
 type Phase = "idle" | "creating" | "requesting" | "uploading";
 const MAX_VIDEO_BYTES = 5 * 1024 * 1024 * 1024;
-const MODES: { id: ViewMode; label: string }[] = [
-  { id: "free", label: "Free" },
-  { id: "one-time", label: "Pay-per-view" },
-  { id: "monthly", label: "30-day channel pass" },
-];
-
 export function VideoManager() {
   const { user, creator: sessionCreator } = useSession();
   const hydrated = useHydrated();
@@ -32,7 +29,8 @@ export function VideoManager() {
   const [loading, setLoading] = useState(true);
 
   const [title, setTitle] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("free");
+  const [policyChoice, setPolicyChoice] = useState<ContentPolicyChoice>("inherited");
+  const [inheritedPolicy, setInheritedPolicy] = useState<ContentAccessPolicy>("public");
   const [amount, setAmount] = useState("0");
   const [file, setFile] = useState<File | null>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
@@ -43,11 +41,13 @@ export function VideoManager() {
   const [progress, setProgress] = useState(0);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Video | null>(null);
+  const [editingPolicy, setEditingPolicy] = useState<PublicContentPolicy | null>(null);
   const [deleting, setDeleting] = useState<Video | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const thumbRef = useRef<HTMLInputElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const editLoadRevisionRef = useRef(0);
   const videosRef = useRef<Video[]>([]);
   videosRef.current = videos;
 
@@ -83,6 +83,18 @@ export function VideoManager() {
     // Stable ids only — setCreator writes a new object each fetch (avoids a refetch loop).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, user?.walletAddress, sessionCreator?.creatorId]);
+
+  useEffect(() => {
+    if (!creator?.username) return;
+    let current = true;
+    void fetch(`/api/channels/${encodeURIComponent(creator.username)}/plans`, { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => {
+        if (current) setInheritedPolicy(Array.isArray(data?.plans) && data.plans.length > 0 ? "members_only" : "public");
+      })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [creator?.username]);
 
   // Deep-link from the channel "Upload" button → focus the composer.
   useEffect(() => {
@@ -136,13 +148,14 @@ export function VideoManager() {
   async function handleUpload() {
     if (!user) return;
     if (!title.trim()) return toast.error("Add a video title");
-    if (viewMode !== "free" && (!Number(amount) || Number(amount) <= 0)) return toast.error("Set a price for paid videos");
+    const contentPolicy = contentPolicyRequest(policyChoice, inheritedPolicy, amount);
+    if (!contentPolicy) return toast.error("Set a valid one-time USDC price");
     if (!MOCK_MODE && !file) return toast.error("Choose a video file");
 
     setPhase("creating");
     try {
       const video = await createVideoDraft(
-        { title: title.trim(), viewMode, amount: viewMode === "free" ? 0 : amount, thumbnailUrl },
+        { title: title.trim(), viewMode: "free", amount: 0, thumbnailUrl, contentPolicy },
         user.walletAddress,
       );
       setVideos((list) => [{ ...video, thumbnailUrl: video.thumbnailUrl ?? thumbnailPreview ?? undefined }, ...list]);
@@ -180,7 +193,7 @@ export function VideoManager() {
 
   function resetForm() {
     setTitle("");
-    setViewMode("free");
+    setPolicyChoice("inherited");
     setAmount("0");
     setFile(null);
     setThumbnailUrl(null);
@@ -233,27 +246,38 @@ export function VideoManager() {
     }
   }
 
-  async function saveEdit(next: { title: string; viewMode: ViewMode; amount: string }) {
+  async function saveEdit(next: { title: string; policyChoice: ContentPolicyChoice; amount: string }) {
     if (!user || !editing) return;
     const target = editing;
+    const contentPolicy = contentPolicyRequest(next.policyChoice, inheritedPolicy, next.amount);
+    if (!contentPolicy) return toast.error("Set a valid one-time USDC price");
     try {
       const updated = await updateVideo(
         target.playbackId,
-        { title: next.title.trim(), viewMode: next.viewMode, amount: next.viewMode === "free" ? 0 : next.amount },
+        { title: next.title.trim(), contentPolicy },
         user.walletAddress,
       );
       setVideos((list) =>
         list.map((v) =>
           v.playbackId === target.playbackId
-            ? { ...v, ...(updated ?? { title: next.title.trim(), viewMode: next.viewMode, amount: Number(next.amount) || 0 }) }
+            ? { ...v, ...(updated ?? { title: next.title.trim() }) }
             : v,
         ),
       );
       setEditing(null);
+      setEditingPolicy(null);
       toast.success("Video updated");
     } catch {
       toast.error("Couldn't update video");
     }
+  }
+
+  async function openEdit(video: Video) {
+    const revision = ++editLoadRevisionRef.current;
+    const policy = await getContentPolicy("vod", video.playbackId);
+    if (revision !== editLoadRevisionRef.current) return;
+    setEditingPolicy(policy);
+    setEditing(video);
   }
 
   async function confirmDelete() {
@@ -288,24 +312,7 @@ export function VideoManager() {
 
               <div>
                 <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-faint">Access</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {MODES.map((m) => (
-                    <button
-                      key={m.id}
-                      onClick={() => setViewMode(m.id)}
-                      className={`rounded-[10px] py-2 text-[11px] font-semibold transition ${viewMode === m.id ? "bg-beam text-white" : "bg-white/[0.05] text-muted hover:text-white"}`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-                {viewMode !== "free" && (
-                  <div className="mt-2 flex items-center gap-2 rounded-[12px] border border-white/12 bg-white/[0.05] px-3.5">
-                    <span className="text-muted">$</span>
-                    <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))} inputMode="decimal" placeholder="0" className="h-11 flex-1 bg-transparent text-sm text-white placeholder:text-faint focus:outline-none" />
-                    <span className="text-[11px] text-faint">{viewMode === "monthly" ? "30 days" : "once"} · USDC</span>
-                  </div>
-                )}
+                <ContentPolicyControls choice={policyChoice} onChoice={setPolicyChoice} inheritedPolicy={inheritedPolicy} amount={amount} onAmount={setAmount} />
               </div>
 
               <label
@@ -382,7 +389,7 @@ export function VideoManager() {
                     username={creator?.username}
                     busy={syncingId === video.playbackId}
                     onSync={() => sync(video)}
-                    onEdit={() => setEditing(video)}
+                    onEdit={() => { void openEdit(video); }}
                     onRemove={() => setDeleting(video)}
                   />
                 ))}
@@ -398,7 +405,7 @@ export function VideoManager() {
         </div>
       )}
 
-      <EditDialog video={editing} onClose={() => setEditing(null)} onSave={saveEdit} />
+      <EditDialog video={editing} policy={editingPolicy} inheritedPolicy={inheritedPolicy} onClose={() => { editLoadRevisionRef.current += 1; setEditing(null); setEditingPolicy(null); }} onSave={saveEdit} />
       <ConfirmDialog video={deleting} onClose={() => setDeleting(null)} onConfirm={confirmDelete} />
     </DashboardShell>
   );
@@ -454,18 +461,24 @@ function VideoRow({ video, username, busy, onSync, onEdit, onRemove }: { video: 
   );
 }
 
-function EditDialog({ video, onClose, onSave }: { video: Video | null; onClose: () => void; onSave: (next: { title: string; viewMode: ViewMode; amount: string }) => void }) {
+function EditDialog({ video, policy, inheritedPolicy, onClose, onSave }: {
+  video: Video | null;
+  policy: PublicContentPolicy | null;
+  inheritedPolicy: ContentAccessPolicy;
+  onClose: () => void;
+  onSave: (next: { title: string; policyChoice: ContentPolicyChoice; amount: string }) => void;
+}) {
   const [title, setTitle] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("free");
+  const [policyChoice, setPolicyChoice] = useState<ContentPolicyChoice>("public");
   const [amount, setAmount] = useState("0");
 
   useEffect(() => {
     if (video) {
       setTitle(video.title);
-      setViewMode(video.viewMode);
-      setAmount(String(video.amount ?? 0));
+      setPolicyChoice(policy?.policy ?? legacyPolicy(video));
+      setAmount(policy?.amountUsdcUnits ? usdcUnitsToDollars(policy.amountUsdcUnits) : String(video.amount ?? 0));
     }
-  }, [video]);
+  }, [video, policy]);
 
   return (
     <Modal.Root open={!!video} onOpenChange={(v) => !v && onClose()}>
@@ -476,27 +489,22 @@ function EditDialog({ video, onClose, onSave }: { video: Video | null; onClose: 
           <Modal.Description asChild><VisuallyHidden>Edit video details</VisuallyHidden></Modal.Description>
           <div className="mt-4 flex flex-col gap-3">
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Video title" className="h-11 rounded-[12px] border border-white/12 bg-white/[0.06] px-3.5 text-sm text-white placeholder:text-faint focus:border-beam focus:outline-none" />
-            <div className="grid grid-cols-3 gap-1.5">
-              {MODES.map((m) => (
-                <button key={m.id} onClick={() => setViewMode(m.id)} className={`rounded-[10px] py-2 text-[11px] font-semibold transition ${viewMode === m.id ? "bg-beam text-white" : "bg-white/[0.05] text-muted hover:text-white"}`}>{m.label}</button>
-              ))}
-            </div>
-            {viewMode !== "free" && (
-              <div className="flex items-center gap-2 rounded-[12px] border border-white/12 bg-white/[0.05] px-3.5">
-                <span className="text-muted">$</span>
-                <input value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))} inputMode="decimal" className="h-11 flex-1 bg-transparent text-sm text-white focus:outline-none" />
-                <span className="text-[11px] text-faint">{viewMode === "monthly" ? "30 days · no auto-renewal" : "once"}</span>
-              </div>
-            )}
+            <ContentPolicyControls choice={policyChoice} onChoice={setPolicyChoice} inheritedPolicy={inheritedPolicy} amount={amount} onAmount={setAmount} />
           </div>
           <div className="mt-5 flex gap-2.5">
             <Button variant="ghost" className="flex-1" onClick={onClose}>Cancel</Button>
-            <Button className="flex-1" onClick={() => onSave({ title, viewMode, amount })} disabled={!title.trim() || (viewMode !== "free" && (!Number(amount) || Number(amount) <= 0))}>Save</Button>
+            <Button className="flex-1" onClick={() => onSave({ title, policyChoice, amount })} disabled={!title.trim()}>Save</Button>
           </div>
         </Modal.Content>
       </Modal.Portal>
     </Modal.Root>
   );
+}
+
+function legacyPolicy(video: Video): ContentAccessPolicy {
+  if (video.viewMode === "one-time") return "one_time_only";
+  if (video.viewMode === "monthly") return "members_only";
+  return "public";
 }
 
 function ConfirmDialog({ video, onClose, onConfirm }: { video: Video | null; onClose: () => void; onConfirm: () => void }) {

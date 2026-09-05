@@ -45,7 +45,7 @@ export interface StreamRow {
   livepeer_playback_id?: DbText;
 }
 
-interface VideoRow {
+export interface VideoRow {
   playback_id: string;
   creator_id: string;
   asset_name?: DbText;

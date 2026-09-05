@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { MOCK_MODE } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
-import { rowToVideo } from "@/lib/db/map";
+import { rowToVideo, type VideoRow } from "@/lib/db/map";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { matchesAny } from "@/lib/access";
 import {
@@ -17,6 +17,7 @@ import {
   normalizePositiveMoneyOrZero,
   trimBounded,
 } from "@/lib/input-normalizers";
+import { publishCreatorContentPolicy } from "@/lib/content-policy-server";
 
 const STATUSES = new Set(["ready", "processing", "not_found"]);
 
@@ -45,6 +46,9 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
     return bad("invalid_json");
   }
   const record = asRecord(body);
+  if ((record.viewMode !== undefined || record.amount !== undefined) && record.contentPolicy === undefined) {
+    return bad("content_policy_required");
+  }
 
   let owner;
   try {
@@ -70,7 +74,8 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
     patch.amount = record.viewMode === "free" ? 0 : normalizePositiveMoneyOrZero(record.amount);
   }
   if (record.thumbnailUrl !== undefined) patch.thumbnail_url = normalizeHttpsUrl(record.thumbnailUrl) ?? null;
-  if (Object.keys(patch).length === 0) return bad("empty_patch");
+  const hasContentPolicy = record.contentPolicy !== undefined;
+  if (Object.keys(patch).length === 0 && !hasContentPolicy) return bad("empty_patch");
 
   const db = supabaseAdmin();
   if (!db) {
@@ -84,7 +89,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
   }
 
   const providerId = typeof current.data.livepeer_id === "string" ? current.data.livepeer_id : "";
-  if (patch.view_mode && requiresJwtPolicyUpgrade(current.data.view_mode, patch.view_mode, providerId)) {
+  if ((hasContentPolicy && providerId) || (patch.view_mode && requiresJwtPolicyUpgrade(current.data.view_mode, patch.view_mode, providerId))) {
     try {
       await ensureJwtPlaybackPolicy({ kind: "asset", providerId });
     } catch {
@@ -92,15 +97,30 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
     }
   }
 
-  const { data, error } = await db
-    .from("videos")
-    .update(patch)
-    .eq("playback_id", playbackId)
-    .eq("creator_id", current.data.creator_id)
-    .select("*")
-    .single();
+  let data: VideoRow | null = null;
+  if (Object.keys(patch).length > 0) {
+    const updated = await db
+      .from("videos")
+      .update(patch)
+      .eq("playback_id", playbackId)
+      .eq("creator_id", current.data.creator_id)
+      .select("*")
+      .single();
+    if (updated.error) return NextResponse.json({ ok: false, error: "video_update_failed" }, { status: 500 });
+    data = updated.data;
+  }
 
-  if (error) return NextResponse.json({ ok: false, error: "video_update_failed" }, { status: 500 });
+  if (hasContentPolicy) {
+    const policyResult = await publishCreatorContentPolicy(db, {
+      creatorId: current.data.creator_id,
+      resourceKind: "vod",
+      resourceId: playbackId,
+      policyInput: record.contentPolicy,
+    });
+    if (!policyResult.ok) return bad(policyResult.error);
+    data = (await db.from("videos").select("*").eq("playback_id", playbackId).single()).data;
+  }
+  if (!data) return NextResponse.json({ ok: false, error: "video_update_failed" }, { status: 500 });
   return NextResponse.json({ ok: true, video: rowToVideo(data) });
 }
 

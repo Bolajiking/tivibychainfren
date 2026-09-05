@@ -268,6 +268,7 @@ BEGIN
       'channel_follows', 'channel_access_plans', 'channel_access_grants',
       'creator_payout_settings',
       'livestream_access_events', 'content_access_policies', 'content_entitlements',
+      'content_replay_replacement_audit',
       'access_migration_quarantine', 'access_feature_state'
     ]) AND NOT c.relrowsecurity;
   IF v_count <> 0 THEN RAISE EXCEPTION 'row level security missing: %', v_count; END IF;
@@ -281,6 +282,7 @@ BEGIN
       'channel_follows', 'channel_access_plans', 'channel_access_grants',
       'creator_payout_settings',
       'livestream_access_events', 'content_access_policies', 'content_entitlements',
+      'content_replay_replacement_audit',
       'access_migration_quarantine', 'access_feature_state'
     ])
     AND (acl.grantee = 0 -- PUBLIC pseudo-role
@@ -297,7 +299,10 @@ BEGIN
       'follow_channel', 'get_channel_audience_counts', 'get_followed_channel_summaries',
       'publish_channel_access_plan', 'archive_channel_access_plan',
       'archive_all_channel_access_plans', 'get_channel_access_plans',
-      'change_creator_payout_recipient', 'get_creator_payout_recipient'
+      'change_creator_payout_recipient', 'get_creator_payout_recipient',
+      'ensure_content_access_policy', 'initialize_content_access_policy',
+      'publish_content_access_policy', 'get_content_access_policy',
+      'replace_content_canonical_replay'
     ])
     AND (acl.grantee = 0 OR pg_get_userbyid(acl.grantee) in ('anon', 'authenticated'))
     AND acl.privilege_type = 'EXECUTE';
@@ -309,6 +314,7 @@ BEGIN
     'content_access_policies_current_idx', 'content_access_policies_current_replay_lookup_idx',
     'content_entitlements_policy_revision_idx',
     'content_entitlements_creator_idx', 'content_entitlements_resource_idx',
+    'content_replay_replacement_audit_creator_idx',
     'access_migration_quarantine_status_idx'
   ]) expected_index(name)
   WHERE to_regclass('public.' || expected_index.name) is null;
@@ -345,7 +351,10 @@ BEGIN
     ('content_entitlements', 'content_entitlements_identity', 'u'),
     ('content_entitlements', 'content_entitlements_source_payment', 'u'),
     ('content_entitlements', 'content_entitlements_policy_revision', 'f'),
-    ('content_entitlements', 'content_entitlements_livestream_event', 'f')
+    ('content_entitlements', 'content_entitlements_livestream_event', 'f'),
+    ('content_replay_replacement_audit', 'content_replay_replacement_audit_creator_wallet', 'c'),
+    ('content_replay_replacement_audit', 'content_replay_replacement_audit_event_scope', 'f'),
+    ('content_replay_replacement_audit', 'content_replay_replacement_audit_identity', 'u')
   ) required(table_name, name, kind)
   LEFT JOIN pg_namespace ns ON ns.nspname = 'public'
   LEFT JOIN pg_class rel ON rel.relnamespace = ns.oid AND rel.relname = required.table_name
@@ -475,7 +484,7 @@ BEGIN
   SELECT count(*) INTO v_count
   FROM information_schema.columns
   WHERE table_schema = 'public'
-    AND table_name in ('channel_access_grants', 'livestream_access_events', 'content_access_policies', 'content_entitlements')
+    AND table_name in ('channel_access_grants', 'livestream_access_events', 'content_access_policies', 'content_entitlements', 'content_replay_replacement_audit')
     AND column_name in ('product_id', 'order_id', 'commerce_entitlement_id');
   IF v_count <> 0 THEN RAISE EXCEPTION 'store entitlement isolation violated by columns: %', v_count; END IF;
 
@@ -483,7 +492,8 @@ BEGIN
   FROM pg_constraint c
   WHERE c.contype = 'f'
     AND c.conrelid in ('channel_access_grants'::regclass, 'livestream_access_events'::regclass,
-      'content_access_policies'::regclass, 'content_entitlements'::regclass)
+      'content_access_policies'::regclass, 'content_entitlements'::regclass,
+      'content_replay_replacement_audit'::regclass)
     AND c.confrelid in ('products'::regclass, 'orders'::regclass, 'commerce_entitlements'::regclass);
   IF v_count <> 0 THEN RAISE EXCEPTION 'store entitlement isolation violated by foreign keys: %', v_count; END IF;
 
@@ -850,18 +860,42 @@ BEGIN
         'tivi-livestream-event:' || e.creator_id || ':' || e.resource_id
       )::uuid
   ) THEN RAISE EXCEPTION 'livestream event identity fixture mismatch'; END IF;
-  UPDATE content_access_policies SET is_current = false, updated_at = now()
-    WHERE resource_kind = 'livestream' AND resource_id = 'access-ticket-live' AND offer_revision = 1;
-  INSERT INTO content_access_policies (
-    creator_id, resource_kind, resource_id, policy, amount_usdc_units,
-    includes_replay, canonical_replay_id, livestream_event_id,
-    offer_revision, is_current, resolution_state
-  ) VALUES (
-    '0x00000000000000000000000000000000000000a1', 'livestream',
-    'access-ticket-live', 'one_time_only', 2000000, true,
-    'access-ticket-live-replay',
-    md5('tivi-livestream-event:' || '0x00000000000000000000000000000000000000a1' || ':' || 'access-ticket-live')::uuid,
-    2, true, 'active'
+  INSERT INTO videos (playback_id, creator_id, title, view_mode, amount, one_time_price_usdc_units, paid_users, disabled, status) VALUES
+    ('access-ticket-live-replay', '0x00000000000000000000000000000000000000a1', 'First canonical replay', 'free', 0, 1, '{}', false, 'ready'),
+    ('access-ticket-live-replay-v2', '0x00000000000000000000000000000000000000a1', 'Replacement canonical replay', 'free', 0, 1, '{}', false, 'ready'),
+    ('access-ticket-live-highlight', '0x00000000000000000000000000000000000000a1', 'Detached highlight', 'free', 0, 1, '{}', false, 'ready');
+  PERFORM replace_content_canonical_replay(
+    '0x00000000000000000000000000000000000000a1',
+    'access-ticket-live', 'access-ticket-live-replay'
+  );
+  PERFORM replace_content_canonical_replay(
+    '0x00000000000000000000000000000000000000a1',
+    'access-ticket-live', 'access-ticket-live-replay'
+  );
+  IF (SELECT count(*) FROM content_replay_replacement_audit
+      WHERE livestream_resource_id = 'access-ticket-live') <> 1
+    OR NOT EXISTS (SELECT 1 FROM videos
+      WHERE playback_id = 'access-ticket-live-replay'
+        AND '0x00000000000000000000000000000000000000f4' = any(paid_users)) THEN
+    RAISE EXCEPTION 'initial canonical replay mirror was not complete and retry-safe';
+  END IF;
+  PERFORM replace_content_canonical_replay(
+    '0x00000000000000000000000000000000000000a1',
+    'access-ticket-live', 'access-ticket-live-replay-v2'
+  );
+  IF NOT EXISTS (SELECT 1 FROM videos WHERE playback_id = 'access-ticket-live-replay' AND disabled)
+    OR NOT EXISTS (SELECT 1 FROM videos
+      WHERE playback_id = 'access-ticket-live-replay-v2' AND not disabled
+        AND '0x00000000000000000000000000000000000000f4' = any(paid_users))
+    OR EXISTS (SELECT 1 FROM videos
+      WHERE playback_id = 'access-ticket-live-highlight' AND cardinality(paid_users) > 0)
+    OR (SELECT count(*) FROM content_replay_replacement_audit
+      WHERE livestream_resource_id = 'access-ticket-live') <> 2 THEN
+    RAISE EXCEPTION 'canonical replay replacement widened or lost promised ticket access';
+  END IF;
+  PERFORM publish_content_access_policy(
+    '0x00000000000000000000000000000000000000a1',
+    'livestream', 'access-ticket-live', 'one_time_only', 2000000, false
   );
   IF NOT EXISTS (
     SELECT 1
@@ -879,7 +913,7 @@ BEGIN
       AND current_policy.resource_id = e.resource_id
       AND current_policy.livestream_event_id = e.livestream_event_id
       AND current_policy.is_current
-      AND current_policy.canonical_replay_id = 'access-ticket-live-replay'
+      AND current_policy.canonical_replay_id = 'access-ticket-live-replay-v2'
     WHERE e.resource_id = 'access-ticket-live'
   ) THEN RAISE EXCEPTION 'settled replay right did not survive later policy revision'; END IF;
   BEGIN
@@ -889,7 +923,7 @@ BEGIN
     ) VALUES (
       '0x00000000000000000000000000000000000000a1', 'livestream',
       'access-ticket-live', 'one_time_only', 2000000, true,
-      '33333333-3333-4333-8333-333333333333', 3, false, 'active'
+      '33333333-3333-4333-8333-333333333333', 5, false, 'active'
     );
     RAISE EXCEPTION 'later event revision changed immutable event identity';
   EXCEPTION WHEN foreign_key_violation THEN NULL;

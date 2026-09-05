@@ -1,4 +1,5 @@
 import { getAccessToken } from "@/lib/auth/privy-bridge";
+import type { ContentPolicyRequest } from "@/lib/content-policies";
 import type { FeaturedProductWithProduct, FulfilmentKind, Product, Stream } from "@/lib/types";
 
 interface ProductInput {
@@ -64,6 +65,7 @@ export async function updateCreatorStream(input: {
   activationSource?: "livepeer_status";
   donationPresets?: number[];
   record?: boolean;
+  contentPolicy?: ContentPolicyRequest;
   currentStream?: Stream;
 }, walletAddress?: string): Promise<Stream> {
   const data = await readJson(await creatorRequest("/api/stream", "PATCH", input, walletAddress));

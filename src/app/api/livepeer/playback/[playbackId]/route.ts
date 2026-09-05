@@ -146,11 +146,12 @@ async function findPlaybackResource(playbackId: string, mode: "live" | "vod"): P
   const db = supabaseAdmin();
   if (!db || !playbackId) return null;
   const table = mode === "live" ? "streams" : "videos";
-  const { data } = await db
+  let query = db
     .from(table)
     .select("playback_id,creator_id,view_mode,paid_users,livepeer_playback_id")
-    .eq("playback_id", playbackId)
-    .maybeSingle();
+    .eq("playback_id", playbackId);
+  if (mode === "vod") query = query.eq("disabled", false);
+  const { data } = await query.maybeSingle();
   if (!data) return null;
   return {
     playbackId: String(data.playback_id),

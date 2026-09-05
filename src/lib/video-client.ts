@@ -1,6 +1,7 @@
 import * as tus from "tus-js-client";
 import { getAccessToken } from "@/lib/auth/privy-bridge";
 import { fetchProtectedPlayback } from "@/lib/livepeer/playback-client";
+import type { ContentPolicyRequest } from "@/lib/content-policies";
 import type { Video, VodComment } from "@/lib/types";
 
 /**
@@ -17,7 +18,7 @@ interface VodUploadTarget {
 
 /** Create the processing `videos` row the upload will fill. */
 export async function createVideoDraft(
-  meta: { title: string; viewMode: Video["viewMode"]; amount?: string | number; durationSec?: number; thumbnailUrl?: string | null },
+  meta: { title: string; viewMode: Video["viewMode"]; amount?: string | number; durationSec?: number; thumbnailUrl?: string | null; contentPolicy?: ContentPolicyRequest },
   walletAddress?: string,
 ): Promise<Video> {
   const res = await authed("/api/videos", "POST", meta, walletAddress);
@@ -112,7 +113,7 @@ export async function syncVideoStatus(
 /** Edit a video's fields (title, viewMode/amount, status). */
 export async function updateVideo(
   playbackId: string,
-  patch: { title?: string; viewMode?: Video["viewMode"]; amount?: string | number; thumbnailUrl?: string | null },
+  patch: { title?: string; viewMode?: Video["viewMode"]; amount?: string | number; thumbnailUrl?: string | null; contentPolicy?: ContentPolicyRequest },
   walletAddress?: string,
 ): Promise<Video | null> {
   const res = await authed(`/api/videos/${encodeURIComponent(playbackId)}`, "PATCH", patch, walletAddress);
