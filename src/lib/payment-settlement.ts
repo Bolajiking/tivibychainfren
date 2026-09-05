@@ -1,6 +1,36 @@
 import type { CommerceSettlementOutcome } from "@/lib/commerce";
 import type { MoneyMoment } from "@/lib/types";
 
+export type PaymentSubject =
+  | { kind: "channel_plan"; planId: string }
+  | { kind: "content_offer"; resourceKind: "livestream" | "vod"; resourceId: string }
+  | { kind: "store_product"; productId: string }
+  | { kind: "tip"; creatorId: string; resourceKind?: "livestream" | "vod"; resourceId?: string };
+
+export function paymentSubjectFromMoment(input: Record<string, unknown>): PaymentSubject | null {
+  if (input.moment === "subscribe" && typeof input.planId === "string" && input.planId.trim()) {
+    return { kind: "channel_plan", planId: input.planId.trim().toLowerCase() };
+  }
+  if (input.moment === "buy" && typeof input.productId === "string" && input.productId.trim()) {
+    return { kind: "store_product", productId: input.productId.trim() };
+  }
+  const resource = input.resource && typeof input.resource === "object" && !Array.isArray(input.resource)
+    ? input.resource as Record<string, unknown> : null;
+  const playbackId = typeof resource?.playbackId === "string" ? resource.playbackId.trim() : "";
+  const resourceKind = resource?.kind === "stream" ? "livestream" : resource?.kind === "video" ? "vod" : null;
+  if (input.moment === "unlock" && resourceKind && playbackId) {
+    return { kind: "content_offer", resourceKind, resourceId: playbackId };
+  }
+  if (input.moment === "tip" && typeof input.creatorId === "string" && input.creatorId.trim()) {
+    return {
+      kind: "tip",
+      creatorId: input.creatorId.trim().toLowerCase(),
+      ...(resourceKind && playbackId ? { resourceKind, resourceId: playbackId } : {}),
+    };
+  }
+  return null;
+}
+
 export interface SettlementRequestArgs {
   moment: MoneyMoment;
   /** Server-issued, payer-bound quote. Required by every real payment. */

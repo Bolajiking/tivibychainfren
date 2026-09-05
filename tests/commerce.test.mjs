@@ -178,7 +178,8 @@ test("payment quote keeps the destination out of public product projections", as
   assert.doesNotMatch(publicMap.match(/PUBLIC_PRODUCT_COLUMNS[^\n]*/)?.[0] ?? "", /creator_destination/);
   const quoteRoute = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   assert.match(quoteRoute, /resolveOwner/);
-  assert.match(quoteRoute, /creator_destination/);
+  assert.match(quoteRoute, /reserve_access_payment_intent/);
+  assert.doesNotMatch(quoteRoute, /acceptedPayoutRecipient\s*:\s*input|recipient\s*:\s*input/);
   assert.match(quoteRoute, /physical_payments_unavailable/);
   assert.doesNotMatch(quoteRoute, /order_delivery_envelopes/,
     "production quotes must not retain an irreversible direct physical-payment path");

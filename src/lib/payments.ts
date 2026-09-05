@@ -115,6 +115,7 @@ export type PaymentQuoteArgs = {
   walletAddress: string;
   amountUsd?: number;
   creatorId?: string;
+  planId?: string;
   resource?: { kind: "stream" | "video"; playbackId: string };
   productId?: string;
   checkoutSessionId?: string;
@@ -138,6 +139,7 @@ export async function getPaymentQuote(args: PaymentQuoteArgs): Promise<CommerceQ
         clientOperationId: args.clientOperationId,
         ...(args.amountUsd !== undefined ? { amountUsd: args.amountUsd } : {}),
         ...(args.creatorId ? { creatorId: args.creatorId } : {}),
+        ...(args.planId ? { planId: args.planId } : {}),
         ...(args.resource ? { resource: args.resource } : {}),
         ...(args.productId ? { productId: args.productId } : {}),
         ...(args.checkoutSessionId ? { checkoutSessionId: args.checkoutSessionId } : {}),

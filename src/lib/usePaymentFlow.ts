@@ -350,6 +350,8 @@ function paymentErrorMessage(code: string): string {
       return "This offer changed. Refresh and try again.";
     case "offer_changed_pending":
       return "This offer changed while a previous payment is still recoverable. Wait for confirmation before paying again.";
+    case "plan_selection_required":
+      return "Choose the channel pass you want before continuing.";
     case "operation_conflict":
       return "This payment operation belongs to a different checkout. No payment was sent; start again from the item you want.";
     case "intent_superseded":
@@ -367,6 +369,10 @@ function paymentErrorMessage(code: string): string {
       return "Payment sent, but access could not be recorded. Try again in a moment.";
     case "payment_pending":
       return "A previous payment is still confirming. We’ll finish it before starting another.";
+    case "grant_pending":
+      return "Payment confirmed. We’re finishing your access automatically—do not pay again.";
+    case "payment_arrived_after_expiry":
+      return "Payment arrived after the quote expired. Your receipt is recorded for support; do not pay again.";
     case "payment_recovery_unavailable":
       return "Payment was sent, but this browser could not save recovery details and confirmation also failed. Do not pay again—keep this screen open and contact support.";
     case "settle_unreachable":

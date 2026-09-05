@@ -186,7 +186,9 @@ test("migration 0029 binds exact operation retries to their canonical subject", 
   assert.match(sql, /v_intent\.amount_usdc_units[\s\S]{0,100}p_amount_usdc_units/i);
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   assert.match(quote, /operation_conflict/);
-  assert.match(quote, /p_offer_revision:\s*revision/);
+  assert.match(quote, /reserve_access_payment_intent/);
+  assert.match(quote, /p_subject_kind:\s*subject\.kind/);
+  assert.match(quote, /p_client_operation_id:\s*clientOperationId/);
 });
 
 test("migration 0028 keys retries by operation id and supersedes only unsent stale intents", async () => {

@@ -8,6 +8,7 @@ import { asRecord } from "@/lib/input-normalizers";
 import { settleMockCommercePayment, settleMockCreatorPayment } from "@/lib/commerce-mock";
 import type { CommerceSettlementOutcome } from "@/lib/commerce";
 import { parseMockPaymentIntentId } from "@/lib/payment-settlement";
+import { provisionConfirmedAccessPayment } from "@/lib/access-payment-provisioning";
 
 type PayableMoment = "unlock" | "subscribe" | "tip" | "buy";
 type PaymentIntentRow = {
@@ -23,6 +24,9 @@ type PaymentIntentRow = {
   expires_at: string;
   settled_at: string | null;
   tx_hash: string | null;
+  subject_kind: "channel_plan" | "content_offer" | "store_product" | "tip" | null;
+  provisioning_state: "quoted" | "payment_confirmed" | "grant_pending" | "granted" | "rejected";
+  paid_at: string | null;
 };
 
 /** Verifies one exact Base USDC transfer, then atomically settles its server quote. */
@@ -50,7 +54,7 @@ export async function POST(req: Request) {
   const db = supabaseAdmin();
   if (!db) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
   const found = await db.from("payment_intents")
-    .select("id,payer,moment,recipient,amount_usdc_units,product_id,checkout_session_id,offer_revision,created_at,expires_at,settled_at,tx_hash")
+    .select("id,payer,moment,recipient,amount_usdc_units,product_id,checkout_session_id,offer_revision,created_at,expires_at,settled_at,tx_hash,subject_kind,provisioning_state,paid_at")
     .eq("id", paymentIntentId).maybeSingle();
   if (found.error || !found.data) return bad("intent_not_found", 404);
   const intent = found.data as PaymentIntentRow;
@@ -70,6 +74,32 @@ export async function POST(req: Request) {
   if (!Number.isFinite(createdAt.getTime()) || !Number.isFinite(expiresAt.getTime())) return bad("invalid_payment_intent", 500);
   if (verified.blockTimestamp < createdAt) return bad("tx_before_intent", 409);
   const paidAt = verified.blockTimestamp.toISOString();
+
+  if (intent.subject_kind) {
+    const confirmed = await db.rpc("confirm_access_payment", {
+      p_payment_intent_id: paymentIntentId,
+      p_tx_hash: txHash,
+      p_paid_at: paidAt,
+    });
+    if (confirmed.error) return NextResponse.json({ ok: false, error: "confirmation_failed" }, { status: 503 });
+    const confirmation = asRecord(Array.isArray(confirmed.data) ? confirmed.data[0] : confirmed.data);
+    const confirmationOutcome = optionalString(confirmation.outcome);
+    if (confirmationOutcome !== "payment_confirmed" && confirmationOutcome !== "grant_pending"
+      && confirmationOutcome !== "granted") {
+      return NextResponse.json({ ok: false, error: confirmationOutcome ?? "confirmation_failed" }, { status: 409 });
+    }
+    const provisioned = await provisionConfirmedAccessPayment(db, {
+      id: intent.id,
+      subject_kind: intent.subject_kind,
+      tx_hash: txHash,
+      paid_at: paidAt,
+    });
+    if (!provisioned.ok) {
+      return NextResponse.json({ ok: false, error: "grant_pending", outcome: "grant_pending", receiptRef: txHash }, { status: 202 });
+    }
+    return NextResponse.json({ ok: true, outcome: "settled", receiptRef: txHash,
+      ...(provisioned.orderId ? { orderId: provisioned.orderId } : {}) });
+  }
 
   if (moment === "buy") {
     const rpc = await db.rpc("settle_commerce_intent", { p_payment_intent_id: paymentIntentId, p_tx_hash: txHash, p_paid_at: paidAt });

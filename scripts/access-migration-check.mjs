@@ -2,7 +2,7 @@
 /**
  * Unified-access migration verifier.
  *
- * Disposable mode applies every application migration through 0031 twice in a
+ * Disposable mode applies every application migration through 0032 twice in a
  * rollback-only transaction and verifies representative legacy backfills.
  * Live mode is read-only and checks invariants against an already migrated DB.
  */
@@ -11,12 +11,12 @@ import { spawnSync } from "node:child_process";
 
 const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
 const files = (await readdir(migrationsDir))
-  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0031_access_domains.sql")
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0032_access_settlement.sql")
   .filter((name) => name !== "0009_channel_art_bucket.sql")
   .sort();
 
-if (!files.includes("0031_access_domains.sql")) {
-  throw new Error("0031_access_domains.sql is missing");
+if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql")) {
+  throw new Error("access migrations through 0032 are missing");
 }
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL || process.env.ACCESS_DATABASE_URL;
@@ -303,6 +303,11 @@ BEGIN
       'ensure_content_access_policy', 'initialize_content_access_policy',
       'publish_content_access_policy', 'get_content_access_policy',
       'replace_content_canonical_replay'
+      , 'reserve_access_payment_intent', 'confirm_access_payment',
+      'settle_channel_access_intent', 'settle_content_access_intent',
+      'mark_access_payment_provisioned', 'mark_access_payment_provision_failure',
+      'reject_access_payment_evidence', 'claim_pending_access_payments',
+      'access_settlement_integrity_version'
     ])
     AND (acl.grantee = 0 OR pg_get_userbyid(acl.grantee) in ('anon', 'authenticated'))
     AND acl.privilege_type = 'EXECUTE';
@@ -315,7 +320,8 @@ BEGIN
     'content_entitlements_policy_revision_idx',
     'content_entitlements_creator_idx', 'content_entitlements_resource_idx',
     'content_replay_replacement_audit_creator_idx',
-    'access_migration_quarantine_status_idx'
+    'access_migration_quarantine_status_idx', 'payment_intents_pending_access_idx',
+    'payment_intents_confirmed_tx_idx'
   ]) expected_index(name)
   WHERE to_regclass('public.' || expected_index.name) is null;
   IF v_count <> 0 THEN RAISE EXCEPTION 'access read/RLS indexes missing: %', v_count; END IF;
@@ -354,7 +360,12 @@ BEGIN
     ('content_entitlements', 'content_entitlements_livestream_event', 'f'),
     ('content_replay_replacement_audit', 'content_replay_replacement_audit_creator_wallet', 'c'),
     ('content_replay_replacement_audit', 'content_replay_replacement_audit_event_scope', 'f'),
-    ('content_replay_replacement_audit', 'content_replay_replacement_audit_identity', 'u')
+    ('content_replay_replacement_audit', 'content_replay_replacement_audit_identity', 'u'),
+    ('payment_intents', 'payment_intents_subject_kind_check', 'c'),
+    ('payment_intents', 'payment_intents_subject_resource_kind_check', 'c'),
+    ('payment_intents', 'payment_intents_provisioning_state_check', 'c'),
+    ('payment_intents', 'payment_intents_subject_scope_check', 'c'),
+    ('payment_intents', 'payment_intents_confirmed_evidence_check', 'c')
   ) required(table_name, name, kind)
   LEFT JOIN pg_namespace ns ON ns.nspname = 'public'
   LEFT JOIN pg_class rel ON rel.relnamespace = ns.oid AND rel.relname = required.table_name
@@ -510,6 +521,9 @@ BEGIN
       AND phase in ('compare', 'new_reads', 'legacy_rollback_closed')) <> 1 THEN
     RAISE EXCEPTION 'unexpected access feature phase';
   END IF;
+  IF access_settlement_integrity_version() <> 32 THEN
+    RAISE EXCEPTION 'access settlement integrity version mismatch';
+  END IF;
 
   -- Resource creator quarantine parity: every resource excluded because its
   -- creator is malformed or absent has the exact review record it requires.
@@ -606,9 +620,10 @@ $access_invariants$;
 
 let sql;
 if (disposable) {
-  const before = files.filter((name) => name !== "0031_access_domains.sql");
+  const before = files.filter((name) => name !== "0031_access_domains.sql" && name !== "0032_access_settlement.sql");
   const migrations = await Promise.all(before.map((name) => readFile(new URL(name, migrationsDir), "utf8")));
   const accessMigration = await readFile(new URL("0031_access_domains.sql", migrationsDir), "utf8");
+  const settlementMigration = await readFile(new URL("0032_access_settlement.sql", migrationsDir), "utf8");
   sql = String.raw`
 BEGIN;
 DO $roles$ BEGIN
@@ -649,6 +664,8 @@ INSERT INTO videos (playback_id, creator_id, title, view_mode, amount, one_time_
 
 ${accessMigration}
 ${accessMigration}
+${settlementMigration}
+${settlementMigration}
 -- A wrong-table constraint-name fixture must not affect exact definition proof.
 ALTER TABLE channel_follows ADD CONSTRAINT content_access_policies_creator_wallet CHECK (true);
 -- Published plan revision immutability fixture and historical-grant coexistence.
@@ -1058,6 +1075,121 @@ BEGIN
   END;
 END
 $fixture_assertions$;
+DO $settlement_assertions$
+DECLARE
+  v_quote jsonb;
+  v_confirm jsonb;
+  v_settle jsonb;
+  v_intent uuid;
+BEGIN
+  INSERT INTO channel_access_plans (
+    plan_id, revision, creator_id, name, status, billing_kind, duration_kind,
+    amount_usdc_units, payout_recipient, published_at
+  ) VALUES (
+    'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 1,
+    '0x00000000000000000000000000000000000000a1', 'Settlement fixture pass', 'active',
+    'one_time', 'permanent', 1000000,
+    '0x00000000000000000000000000000000000000a1', now()
+  );
+  INSERT INTO channel_access_plans (
+    plan_id, revision, creator_id, name, status, billing_kind, duration_kind, duration_days,
+    amount_usdc_units, payout_recipient, published_at
+  ) VALUES (
+    'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 1,
+    '0x00000000000000000000000000000000000000a1', 'Ten day fixture pass', 'active',
+    'one_time', 'fixed', 10, 500000,
+    '0x00000000000000000000000000000000000000a1', now()
+  );
+  v_quote := reserve_access_payment_intent(
+    '0x00000000000000000000000000000000000000f9', 'content_offer',
+    'access-ticket-vod', 'vod', null,
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', null, null, null
+  );
+  IF v_quote->>'outcome' <> 'reserved' OR (v_quote->>'amount_usdc_units')::bigint <> 3000000 THEN
+    RAISE EXCEPTION 'content quote was not canonical: %', v_quote;
+  END IF;
+  v_intent := (v_quote->>'payment_intent_id')::uuid;
+  v_confirm := confirm_access_payment(v_intent, '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', now());
+  IF v_confirm->>'outcome' <> 'payment_confirmed' THEN RAISE EXCEPTION 'content confirmation failed: %', v_confirm; END IF;
+  v_settle := settle_content_access_intent(v_intent);
+  IF v_settle->>'outcome' <> 'settled' OR settle_content_access_intent(v_intent)->>'outcome' <> 'settled'
+    OR NOT EXISTS (SELECT 1 FROM content_entitlements WHERE source_payment_id = v_intent::text)
+    OR NOT EXISTS (SELECT 1 FROM videos WHERE playback_id = 'access-ticket-vod'
+      AND '0x00000000000000000000000000000000000000f9' = any(paid_users)) THEN
+    RAISE EXCEPTION 'content provisioning or replay was not atomic and idempotent';
+  END IF;
+
+  v_quote := reserve_access_payment_intent(
+    '0x00000000000000000000000000000000000000f8', 'channel_plan',
+    'dddddddd-dddd-4ddd-8ddd-dddddddddddd', null, null,
+    'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', null, null, null
+  );
+  v_intent := (v_quote->>'payment_intent_id')::uuid;
+  PERFORM confirm_access_payment(v_intent, '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', now());
+  v_settle := settle_channel_access_intent(v_intent);
+  IF v_settle->>'outcome' <> 'settled'
+    OR NOT EXISTS (SELECT 1 FROM channel_access_grants WHERE source_payment_id = v_intent::text AND grant_kind = 'permanent')
+    OR NOT EXISTS (SELECT 1 FROM subscriptions WHERE tx_hash = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb') THEN
+    RAISE EXCEPTION 'channel provisioning mirrors were not atomic (quote %, settle %, grants %, mirrors %)',
+      v_quote, v_settle,
+      (SELECT count(*) FROM channel_access_grants WHERE source_payment_id = v_intent::text AND grant_kind = 'permanent'),
+      (SELECT count(*) FROM subscriptions WHERE tx_hash = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  END IF;
+  v_quote := reserve_access_payment_intent(
+    '0x00000000000000000000000000000000000000f8', 'channel_plan',
+    'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', null, null,
+    '99999999-9999-4999-8999-999999999999', null, null, null
+  );
+  IF v_quote->>'outcome' <> 'duplicate_purchase' THEN
+    RAISE EXCEPTION 'permanent access accepted a downgrade purchase: %', v_quote;
+  END IF;
+
+  v_quote := reserve_access_payment_intent(
+    '0x00000000000000000000000000000000000000f6', 'channel_plan',
+    'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', null, null,
+    'dddddddd-dddd-4ddd-8ddd-dddddddddddd', null, null, null
+  );
+  v_intent := (v_quote->>'payment_intent_id')::uuid;
+  PERFORM confirm_access_payment(v_intent, '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', now());
+  PERFORM settle_channel_access_intent(v_intent);
+  v_quote := reserve_access_payment_intent(
+    '0x00000000000000000000000000000000000000f6', 'channel_plan',
+    'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', null, null,
+    'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', null, null, null
+  );
+  v_intent := (v_quote->>'payment_intent_id')::uuid;
+  PERFORM confirm_access_payment(v_intent, '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', now());
+  PERFORM settle_channel_access_intent(v_intent);
+  IF NOT EXISTS (SELECT 1 FROM channel_access_grants
+      WHERE creator_id='0x00000000000000000000000000000000000000a1'
+        AND member_address='0x00000000000000000000000000000000000000f6'
+        AND grant_kind='fixed_term' AND expires_at > now() + interval '19 days') THEN
+    RAISE EXCEPTION 'fixed channel pass did not extend from paid-through';
+  END IF;
+
+  v_quote := reserve_access_payment_intent(
+    '0x00000000000000000000000000000000000000f7', 'channel_plan',
+    'dddddddd-dddd-4ddd-8ddd-dddddddddddd', null, null,
+    'cccccccc-cccc-4ccc-8ccc-cccccccccccc', null, null, null
+  );
+  v_intent := (v_quote->>'payment_intent_id')::uuid;
+  v_confirm := confirm_access_payment(v_intent, '0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', now() + interval '31 minutes');
+  IF v_confirm->>'outcome' <> 'payment_arrived_after_expiry'
+    OR (SELECT provisioning_state FROM payment_intents WHERE id = v_intent) <> 'rejected'
+    OR NOT EXISTS (
+      SELECT 1 FROM settled_payments
+      WHERE payment_intent_id = v_intent AND commerce_outcome = 'payment_recovery_required'
+    )
+    OR NOT EXISTS (
+      SELECT 1 FROM payment_recovery_cases
+      WHERE payment_intent_id = v_intent
+        AND reason = 'payment_arrived_after_expiry'
+        AND status = 'pending_manual'
+    ) THEN
+    RAISE EXCEPTION 'late payment did not enter terminal recorded recovery: %', v_confirm;
+  END IF;
+END
+$settlement_assertions$;
 ROLLBACK;
 DO $rollback_assertion$ BEGIN
   IF to_regclass('public.channel_follows') IS NOT NULL THEN

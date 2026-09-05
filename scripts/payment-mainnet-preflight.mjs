@@ -14,6 +14,7 @@ const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const privyAppId = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 const privyAppSecret = process.env.PRIVY_APP_SECRET;
+const cronSecret = process.env.CRON_SECRET;
 const usdc = (process.env.NEXT_PUBLIC_BASE_USDC_CONTRACT ?? "").toLowerCase();
 const configuredChain = Number(process.env.NEXT_PUBLIC_BASE_CHAIN_ID);
 const PAYMENT_CONFIRMATIONS = positiveInteger(process.env.PAYMENT_CONFIRMATIONS, 2);
@@ -25,11 +26,13 @@ for (const [name, value] of Object.entries({
   SUPABASE_SERVICE_ROLE_KEY: serviceKey,
   NEXT_PUBLIC_PRIVY_APP_ID: privyAppId,
   PRIVY_APP_SECRET: privyAppSecret,
+  CRON_SECRET: cronSecret,
   NEXT_PUBLIC_BASE_USDC_CONTRACT: usdc,
 })) {
   if (!value) fail(`${name} is missing`);
 }
 if (!supabaseUrl || !anonKey) fail("mock mode would be enabled; real Supabase browser credentials are required");
+if (!cronSecret || cronSecret.length < 32) fail("CRON_SECRET must contain at least 32 characters");
 if (configuredChain !== 8453) fail(`configured chain is ${configuredChain}, expected Base mainnet 8453`);
 if (!/^0x[a-f0-9]{40}$/.test(usdc)) fail("USDC contract is malformed");
 
@@ -56,6 +59,10 @@ for (const procedure of [
   "reserve_creator_payment_intent", "reserve_commerce_payment_intent", "finalize_payment_recovery",
   "payment_operation_subject_version",
   "payment_reservation_integrity_version",
+  "reserve_access_payment_intent", "confirm_access_payment",
+  "settle_channel_access_intent", "settle_content_access_intent",
+  "claim_pending_access_payments", "reject_access_payment_evidence",
+  "access_settlement_integrity_version",
 ]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
@@ -66,6 +73,12 @@ if (!intentSchemaText.includes("client_operation_id") || !intentSchemaText.inclu
   fail("production payment_intents is missing operation-integrity columns from migration 0028");
 }
 ok("durable client payment operations through migration 0028");
+for (const column of ["subject_kind", "accepted_offer_revision", "accepted_payout_recipient", "provisioning_state", "payment_confirmed_at", "paid_at"]) {
+  if (!intentSchemaText.includes(column)) fail(`production payment_intents is missing ${column} from migration 0032`);
+}
+const accessSettlementVersion = await supabaseRpc("access_settlement_integrity_version", {});
+if (accessSettlementVersion !== 32) fail("access settlement integrity marker is not migration 0032");
+ok("exact-scope payment confirmation and recoverable provisioning through migration 0032");
 const commerceReservationRpc = JSON.stringify(schema.paths?.["/rpc/reserve_commerce_payment_intent"] ?? {});
 if (!commerceReservationRpc.includes("p_offer_revision") || !commerceReservationRpc.includes("p_amount_usdc_units")) {
   fail("production payment operation subject binding from migration 0029 is missing");
@@ -99,8 +112,13 @@ ok("legacy payment reservation overloads are fail-closed through migration 0030"
 const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
 const quoteSource = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
+const vercelConfig = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+if (!Array.isArray(vercelConfig.crons) || !vercelConfig.crons.some((cron) => cron.path === "/api/internal/payments/reconcile" && cron.schedule === "*/5 * * * *")) {
+  fail("payment reconciliation cron is missing or has the wrong schedule in vercel.json");
+}
+ok("payment reconciliation secret and five-minute recovery schedule");
 if (quoteSource.includes("ENABLE_MAINNET_PHYSICAL_COMMERCE")
-  || !/fulfillmentKind\s*===\s*"physical"\)\s*\{?\s*return bad\("physical_payments_unavailable"\)/.test(quoteSource)) {
+  || !/fulfillment_kind[\s\S]*===\s*"physical"\)\s*return bad\("physical_payments_unavailable"\)/.test(quoteSource)) {
   fail("production physical quotes are not unconditionally closed");
 }
 if (!paymentSource.includes("/api/payments/transfer")) fail("payments do not use Privy's Transfer API");

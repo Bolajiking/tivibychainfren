@@ -149,24 +149,21 @@ test("mock intent schema binds payer and gives two digital buyers distinct trans
 });
 
 test("non-repeatable buy and subscription quotes reserve one active server intent", async () => {
-  const migration = await readFile(new URL("../supabase/migrations/0026_payment_quote_integrity.sql", import.meta.url), "utf8").catch(() => "");
+  const migration = await readFile(new URL("../supabase/migrations/0032_access_settlement.sql", import.meta.url), "utf8").catch(() => "");
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
-  assert.match(migration, /create or replace function reserve_nonrepeatable_commerce_intent/i);
+  assert.match(migration, /create or replace function reserve_access_payment_intent/i);
   assert.match(migration, /from products[\s\S]*for update/i);
-  assert.match(migration, /moment\s*=\s*'buy'[\s\S]*settled_at is null[\s\S]*expires_at > now\(\)/i);
-  assert.match(migration, /create or replace function reserve_subscription_intent/i);
-  assert.match(migration, /from creators[\s\S]*for update/i);
-  assert.match(migration, /moment\s*=\s*'subscribe'[\s\S]*settled_at is null[\s\S]*expires_at > now\(\)/i);
-  assert.match(migration, /revoke all on function reserve_nonrepeatable_commerce_intent[\s\S]*from public, anon, authenticated/i);
-  assert.match(migration, /revoke all on function reserve_subscription_intent[\s\S]*from public, anon, authenticated/i);
-  assert.match(quote, /reserve_nonrepeatable_commerce_intent/);
-  assert.match(quote, /reserve_subscription_intent/);
+  assert.match(migration, /from channel_access_plans[\s\S]*for update/i);
+  assert.match(migration, /provisioning_state in \('quoted', 'payment_confirmed', 'grant_pending'\)/i);
+  assert.match(migration, /expires_at > now\(\)/i);
+  assert.match(migration, /revoke all on function reserve_access_payment_intent[\s\S]*from public, anon, authenticated/i);
+  assert.match(quote, /reserve_access_payment_intent/);
 });
 
 test("production physical quotes are unconditionally unavailable and preflight rejects an escape hatch", async () => {
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   assert.doesNotMatch(quote, /ENABLE_MAINNET_PHYSICAL_COMMERCE/);
-  assert.match(quote, /if\s*\(fulfillmentKind\s*===\s*"physical"\)\s*\{?\s*return bad\("physical_payments_unavailable"\)/);
+  assert.match(quote, /if\s*\(product\.data\?\.fulfillment_kind\s*===\s*"physical"\)\s*return bad\("physical_payments_unavailable"\)/);
   const preflight = await readFile(new URL("../scripts/payment-mainnet-preflight.mjs", import.meta.url), "utf8");
   assert.match(preflight, /physical_payments_unavailable/);
   assert.match(preflight, /ENABLE_MAINNET_PHYSICAL_COMMERCE/,

@@ -57,21 +57,15 @@ test("wallet withdrawal fails closed when its pre-send identity cannot be persis
 test("all payment moments recover one server-durable active intent and reject stale offer reuse", async () => {
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   const flow = await readFile(new URL("../src/lib/usePaymentFlow.ts", import.meta.url), "utf8");
-  const sql = await readFile(new URL("../supabase/migrations/0027_payment_final_quality.sql", import.meta.url), "utf8").catch(() => "");
-  assert.match(quote, /reserve_creator_payment_intent/);
-  assert.match(quote, /reserve_commerce_payment_intent/);
-  assert.match(sql, /create or replace function reserve_creator_payment_intent/i);
-  assert.match(sql, /create or replace function reserve_commerce_payment_intent/i);
-  assert.match(sql, /amount_usdc_units\s*=\s*v_(creator|units|product)/i);
-  assert.match(sql, /recipient\s*=\s*lower\(/i);
+  const sql = await readFile(new URL("../supabase/migrations/0032_access_settlement.sql", import.meta.url), "utf8").catch(() => "");
+  assert.match(quote, /reserve_access_payment_intent/);
+  assert.match(sql, /create or replace function reserve_access_payment_intent/i);
+  assert.match(sql, /amount_usdc_units/i);
+  assert.match(sql, /accepted_payout_recipient/i);
   assert.match(sql, /offer_changed_pending/i);
-  assert.match(sql, /settled_at is null[\s\S]*expires_at > now\(\)/i);
-  assert.match(sql, /p_resource_id is not null or recipient = lower\(p_recipient\)/i,
-    "a re-owned resource must find and reject the old recipient's active intent");
-  assert.match(sql, /settled_at is null or \(p_moment = 'tip'/i,
-    "a recently settled tip must keep its durable operation identity");
-  assert.match(sql, /moment = 'buy'[\s\S]*expires_at > now\(\)[\s\S]*order by created_at/i,
-    "a recently settled repeat purchase must keep its durable operation identity");
+  assert.match(sql, /provisioning_state in \('quoted', 'payment_confirmed', 'grant_pending'\)/i);
+  assert.match(sql, /v_intent\.subject_kind is distinct from p_subject_kind/i);
+  assert.match(sql, /v_intent\.amount_usdc_units is distinct from p_tip_amount_usdc_units/i);
   assert.match(flow, /case "offer_changed_pending"[\s\S]*previous payment/i);
 });
 

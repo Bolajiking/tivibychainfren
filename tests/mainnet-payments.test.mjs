@@ -192,26 +192,23 @@ test("rollback-only database harness executes creator intent settlement and repl
 test("server quote and settlement routes use payment intents instead of browser prices", async () => {
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   const settle = await readFile(new URL("../src/app/api/payments/settle/route.ts", import.meta.url), "utf8");
-  const reservations = await readFile(new URL("../supabase/migrations/0026_payment_quote_integrity.sql", import.meta.url), "utf8");
-  assert.match(quote, /payment_intents/);
-  assert.match(quote, /subscription_price_usdc_units/);
-  assert.match(quote, /one_time_price_usdc_units/);
+  const reservations = await readFile(new URL("../supabase/migrations/0032_access_settlement.sql", import.meta.url), "utf8");
+  assert.match(quote, /reserve_access_payment_intent/);
+  assert.match(reservations, /channel_access_plans/);
+  assert.match(reservations, /content_access_policies/);
   assert.match(settle, /paymentIntentId/);
-  assert.match(settle, /settle_creator_payment/);
+  assert.match(settle, /confirm_access_payment/);
+  assert.match(settle, /provisionConfirmedAccessPayment/);
   assert.doesNotMatch(settle, /expectedAmountUsd:\s*amountUsd/);
   assert.doesNotMatch(settle, /creator_id:\s*recipient/);
-  assert.match(quote, /paid_users,view_mode,disabled,status/);
-  assert.match(quote, /row\.data\?\.disabled/);
-  assert.match(quote, /status,allow_repeat_purchase/);
-  assert.match(quote, /reserve_nonrepeatable_commerce_intent/);
+  assert.match(reservations, /status = 'active'/);
+  assert.match(reservations, /allow_repeat_purchase/);
   assert.match(reservations, /commerce_purchase_claims/);
-  assert.match(quote, /duplicate_purchase/);
+  assert.match(reservations, /duplicate_purchase/);
   assert.doesNotMatch(quote, /ENABLE_MAINNET_PHYSICAL_COMMERCE/);
   assert.match(quote, /physical_payments_unavailable/);
-  assert.match(quote, /paid_users/);
-  assert.match(quote, /reserve_subscription_intent/);
-  assert.match(reservations, /from subscriptions/);
-  assert.match(reservations, /subscriber_address/);
+  assert.match(reservations, /content_entitlements/);
+  assert.match(reservations, /channel_access_grants/);
 });
 
 test("receipt verification waits for configured confirmations", async () => {
@@ -243,28 +240,26 @@ test("settlement rejects a transfer mined before the server created its intent",
 
 test("one-time quotes and settlement stay bound to a resource that is still one-time", async () => {
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
-  const sql = await readFile(paymentSafetyMigration, "utf8").catch(() => "");
+  const sql = await readFile(new URL("../supabase/migrations/0032_access_settlement.sql", import.meta.url), "utf8").catch(() => "");
   const playback = await readFile(new URL("../src/app/api/livepeer/playback/[playbackId]/route.ts", import.meta.url), "utf8");
-  assert.match(quote, /one_time_price_usdc_units,paid_users,view_mode/);
-  assert.match(quote, /row\.data\?\.view_mode\s*!==\s*"one-time"/);
-  assert.match(sql, /select creator_id, view_mode[\s\S]*for update/i);
-  assert.match(sql, /v_resource_view_mode\s*<>\s*'one-time'/i);
-  assert.match(sql, /resource_not_one_time/i);
+  assert.match(quote, /content_offer/);
+  assert.match(sql, /content_access_policies[\s\S]*for update/i);
+  assert.match(sql, /one_time_only[\s\S]*members_or_one_time/i);
+  assert.match(sql, /accepted_offer_revision/i);
+  assert.match(sql, /content_entitlements/i);
   assert.match(playback, /\.eq\("view_mode",\s*"monthly"\)/);
 });
 
 test("one-time unlock quotes reuse one active intent and duplicate paid transfers require recovery", async () => {
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
-  const sql = await readFile(checkoutPaymentGapsMigration, "utf8").catch(() => "");
-  assert.match(quote, /reserve_one_time_unlock_intent/);
-  assert.match(sql, /create or replace function reserve_one_time_unlock_intent/i);
-  assert.match(sql, /from (streams|videos)[\s\S]*for update/i);
-  assert.match(sql, /moment\s*=\s*'unlock'[\s\S]*settled_at is null[\s\S]*expires_at > now\(\)/i);
-  assert.match(sql, /paid_users[\s\S]*duplicate_purchase/i);
-  const settlement = sql.match(/create or replace function settle_creator_payment[\s\S]*?\$\$;/i)?.[0] ?? "";
-  assert.match(settlement, /v_intent\.moment\s*=\s*'unlock'[\s\S]*paid_users[\s\S]*duplicate_payment_recovery_required/i);
-  assert.match(settlement, /commerce_outcome[\s\S]*duplicate_payment_recovery_required/i);
-  assert.match(settlement, /update payment_intents[\s\S]*settlement_outcome\s*=\s*'duplicate_payment_recovery_required'/i);
+  const sql = await readFile(new URL("../supabase/migrations/0032_access_settlement.sql", import.meta.url), "utf8").catch(() => "");
+  assert.match(quote, /reserve_access_payment_intent/);
+  assert.match(sql, /payment-subject:/i);
+  assert.match(sql, /offer_changed_pending/i);
+  assert.match(sql, /content_entitlements[\s\S]*duplicate_purchase/i);
+  const settlement = sql.match(/create or replace function settle_content_access_intent[\s\S]*?\$\$;/i)?.[0] ?? "";
+  assert.match(settlement, /content_entitlements/i);
+  assert.match(settlement, /duplicate_purchase/i);
 });
 
 test("duplicate monthly settlements keep one canonical row and extend paid-through without double-counting followers", async () => {

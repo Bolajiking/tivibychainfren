@@ -6,6 +6,7 @@ import { products } from "@/lib/mock/seed";
 import { isMockCheckoutSessionValid, reserveMockCommercePaymentIntent, reserveMockCreatorPaymentIntent } from "@/lib/commerce-mock";
 import { normalizeAddress, isEvmAddress } from "@/lib/access";
 import { asRecord } from "@/lib/input-normalizers";
+import { paymentSubjectFromMoment, type PaymentSubject } from "@/lib/payment-settlement";
 
 type PayableMoment = "unlock" | "subscribe" | "tip" | "buy";
 type Resource = { kind: "stream" | "video"; playbackId: string };
@@ -32,112 +33,63 @@ export async function POST(req: Request) {
   const payer = normalizeAddress(owner.walletAddress);
   if (!isEvmAddress(payer)) return bad("bad_payer");
 
-  if (moment === "buy") {
-    const productId = optionalString(input.productId);
-    if (!productId) return bad("bad_product");
-    const result = await db.from("products").select("creator_destination,price_usdc_units,fulfillment_kind,offer_revision,status,allow_repeat_purchase").eq("id", productId).maybeSingle();
-    if (result.error || !result.data || result.data.status !== "active") return bad("bad_product");
-    const destination = normalizeAddress(String(result.data.creator_destination ?? ""));
-    const units = Number(result.data.price_usdc_units);
-    const revision = Number(result.data.offer_revision);
-    if (!isEvmAddress(destination) || !positiveUnits(units) || !Number.isSafeInteger(revision)) return bad("bad_product");
-    const fulfillmentKind = String(result.data.fulfillment_kind);
-    // A direct wallet-to-creator transfer cannot be atomically reversed if two
-    // buyers race for the final physical unit. Keep mainnet physical checkout
-    // closed until inventory reservation or escrow is deployed.
-    if (fulfillmentKind === "physical") {
-      return bad("physical_payments_unavailable");
-    }
-    // Unified reservation supersedes reserve_nonrepeatable_commerce_intent and
-    // also protects repeatable items from a lost-response double charge.
-    const reserved = await db.rpc("reserve_commerce_payment_intent", {
-      p_payer: payer, p_product_id: productId, p_client_operation_id: clientOperationId,
-      p_recipient: destination, p_amount_usdc_units: units, p_offer_revision: revision,
-    });
-    return reservedQuote(reserved, { destination, units, fulfillmentKind, revision });
+  let subject = paymentSubjectFromMoment(input);
+  if (moment === "subscribe" && !subject) {
+    const creatorId = normalizeAddress(String(input.creatorId ?? ""));
+    if (!isEvmAddress(creatorId)) return bad("bad_creator");
+    const plans = await db.from("channel_access_plans").select("plan_id,revision")
+      .eq("creator_id", creatorId).eq("status", "active").eq("billing_kind", "one_time")
+      .not("published_at", "is", null).order("revision", { ascending: false }).limit(2);
+    const distinctPlanIds = [...new Set((plans.data ?? []).map((plan) => optionalString(plan.plan_id)).filter(Boolean))];
+    if (distinctPlanIds.length > 1) return bad("plan_selection_required", 409);
+    const planId = optionalString(plans.data?.[0]?.plan_id);
+    if (plans.error || !planId) return bad("bad_plan");
+    subject = { kind: "channel_plan", planId };
   }
+  if (!subject) return bad(moment === "unlock" ? "bad_resource" : moment === "buy" ? "bad_product" : "bad_creator");
 
-  const creatorId = normalizeAddress(String(input.creatorId ?? ""));
-  if (!isEvmAddress(creatorId)) return bad("bad_creator");
-  const creator = await db.from("creators").select("creator_id,subscription_price_usdc_units").eq("creator_id", creatorId).maybeSingle();
-  if (creator.error || !creator.data) return bad("bad_creator");
-
-  const resource = parseResource(input.resource);
-  if (moment === "unlock") {
-    if (!resource) return bad("bad_resource");
-    let videoUnavailable = false;
-    let row;
-    if (resource.kind === "video") {
-      row = await db.from("videos").select("creator_id,one_time_price_usdc_units,paid_users,view_mode,disabled,status").eq("playback_id", resource.playbackId).maybeSingle();
-      videoUnavailable = row.data?.disabled === true || row.data?.status !== "ready";
-    } else {
-      row = await db.from("streams").select("creator_id,one_time_price_usdc_units,paid_users,view_mode").eq("playback_id", resource.playbackId).maybeSingle();
-    }
-    const destination = normalizeAddress(String(row.data?.creator_id ?? ""));
-    const units = Number(row.data?.one_time_price_usdc_units);
-    if (row.error || videoUnavailable || row.data?.view_mode !== "one-time" || destination !== creatorId || !positiveUnits(units)) return bad("bad_resource");
-    const paidUsers = Array.isArray(row.data?.paid_users) ? row.data.paid_users.map((value) => normalizeAddress(String(value))) : [];
-    if (paidUsers.includes(payer)) return bad("duplicate_purchase");
-    const reserved = await db.rpc("reserve_creator_payment_intent", {
-      p_payer: payer, p_moment: moment, p_recipient: creatorId, p_amount_usdc_units: units,
-      p_resource_kind: resource.kind, p_resource_id: resource.playbackId,
-      p_message: null, p_sender: null,
-      p_client_operation_id: clientOperationId,
-    });
-    return reservedQuote(reserved, { destination, units, fulfillmentKind: "creator", revision: 1 });
+  // Physical transfers stay closed until inventory reservation/escrow lands.
+  if (subject.kind === "store_product") {
+    const product = await db.from("products").select("fulfillment_kind").eq("id", subject.productId).maybeSingle();
+    if (product.data?.fulfillment_kind === "physical") return bad("physical_payments_unavailable");
   }
-
-  if (moment === "subscribe") {
-    const units = Number(creator.data.subscription_price_usdc_units);
-    if (!positiveUnits(units)) return bad("bad_creator");
-    // Unified reservation supersedes reserve_subscription_intent and rejects an
-    // active quote whose server price no longer matches the current offer.
-    const reserved = await db.rpc("reserve_creator_payment_intent", {
-      p_payer: payer, p_moment: moment, p_recipient: creatorId, p_amount_usdc_units: units,
-      p_resource_kind: null, p_resource_id: null, p_message: null, p_sender: null,
-      p_client_operation_id: clientOperationId,
-    });
-    return reservedQuote(reserved, { destination: creatorId, units, fulfillmentKind: "creator", revision: 1 });
-  }
-
-  const units = usdToUnits(input.amountUsd);
-  if (!positiveUnits(units) || units < 10_000 || units > 10_000_000_000) return bad("bad_amount");
-  if (resource) {
-    const table = resource.kind === "video" ? "videos" : "streams";
-    const row = await db.from(table).select("creator_id").eq("playback_id", resource.playbackId).maybeSingle();
-    if (row.error || normalizeAddress(String(row.data?.creator_id ?? "")) !== creatorId) return bad("bad_resource");
-  }
-  const reserved = await db.rpc("reserve_creator_payment_intent", {
-    p_payer: payer, p_moment: moment, p_recipient: creatorId, p_amount_usdc_units: units,
-    p_resource_kind: resource?.kind ?? null, p_resource_id: resource?.playbackId ?? null,
-    p_message: optionalString(input.message)?.slice(0, 500) ?? null,
-    p_sender: optionalString(input.sender)?.slice(0, 80) ?? null,
+  const resourceId = subject.kind === "tip" ? subject.resourceId ?? null : null;
+  const reserved = await db.rpc("reserve_access_payment_intent", {
+    p_payer: payer,
+    p_subject_kind: subject.kind,
+    p_subject_id: subjectId(subject),
+    p_resource_kind: subject.kind === "content_offer" || subject.kind === "tip" ? subject.resourceKind ?? null : null,
+    p_resource_id: resourceId,
     p_client_operation_id: clientOperationId,
+    p_tip_amount_usdc_units: subject.kind === "tip" ? usdToUnits(input.amountUsd) : null,
+    p_message: subject.kind === "tip" ? optionalString(input.message)?.slice(0, 500) ?? null : null,
+    p_sender: subject.kind === "tip" ? optionalString(input.sender)?.slice(0, 80) ?? null : null,
   });
-  return reservedQuote(reserved, { destination: creatorId, units, fulfillmentKind: "creator", revision: 1 });
+  return canonicalReservedQuote(reserved);
 }
 
-function reservedQuote(
-  reserved: { data: unknown; error: unknown },
-  expected: { destination: string; units: number; fulfillmentKind: string; revision: number },
-) {
+function subjectId(subject: PaymentSubject) {
+  if (subject.kind === "channel_plan") return subject.planId;
+  if (subject.kind === "content_offer") return subject.resourceId;
+  if (subject.kind === "store_product") return subject.productId;
+  return subject.creatorId;
+}
+
+function canonicalReservedQuote(reserved: { data: unknown; error: unknown }) {
   if (reserved.error || !reserved.data) return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
   const intent = asRecord(Array.isArray(reserved.data) ? reserved.data[0] : reserved.data);
   const outcome = optionalString(intent.outcome);
-  if (outcome === "duplicate_purchase" || outcome === "offer_changed_pending" || outcome === "operation_conflict"
-    || outcome === "price_or_product_changed" || outcome === "physical_payments_unavailable") {
-    return bad(outcome, outcome === "offer_changed_pending" || outcome === "operation_conflict" ? 409 : 400);
-  }
-  const intentId = optionalString(intent.payment_intent_id);
-  if (outcome !== "reserved" || !intentId
-    || normalizeAddress(String(intent.recipient ?? "")) !== expected.destination
-    || Number(intent.amount_usdc_units) !== expected.units
-    || Number(intent.offer_revision ?? expected.revision) !== expected.revision
-    || String(intent.fulfillment_kind ?? expected.fulfillmentKind) !== expected.fulfillmentKind) {
+  if (outcome !== "reserved") return bad(outcome ?? "quote_failed",
+    outcome === "operation_conflict" || outcome === "offer_changed_pending" ? 409 : 400);
+  const paymentIntentId = optionalString(intent.payment_intent_id);
+  const destination = normalizeAddress(String(intent.recipient ?? ""));
+  const units = Number(intent.amount_usdc_units);
+  const revision = Number(intent.offer_revision);
+  if (!paymentIntentId || !isEvmAddress(destination) || !positiveUnits(units) || !Number.isSafeInteger(revision)) {
     return NextResponse.json({ ok: false, error: "quote_failed" }, { status: 500 });
   }
-  return quote({ paymentIntentId: intentId, destination: expected.destination,
-    amountUsd: expected.units / 1_000_000, fulfillmentKind: expected.fulfillmentKind, offerRevision: expected.revision });
+  return quote({ paymentIntentId, destination, amountUsd: units / 1_000_000,
+    fulfillmentKind: String(intent.fulfillment_kind ?? "creator"), offerRevision: revision });
 }
 
 function mockQuote(moment: PayableMoment, input: Record<string, unknown>, walletAddress: string, clientOperationId: string) {
