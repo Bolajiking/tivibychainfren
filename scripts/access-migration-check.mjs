@@ -22,6 +22,9 @@ if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_s
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL || process.env.ACCESS_DATABASE_URL;
 const disposable = Boolean(process.env.ACCESS_TEST_DATABASE_URL);
 if (!databaseUrl) {
+  if (process.env.REQUIRE_ACCESS_DATABASE_CHECK === "1") {
+    throw new Error("Access database check is required but ACCESS_TEST_DATABASE_URL or ACCESS_DATABASE_URL is missing.");
+  }
   console.log("Access database check skipped: set ACCESS_TEST_DATABASE_URL for rollback-only verification or ACCESS_DATABASE_URL for live read-only checks.");
   process.exit(0);
 }
@@ -42,6 +45,7 @@ DO $access_invariants$
 DECLARE
   v_count bigint;
   v_quarantine bigint;
+  v_phase text;
 BEGIN
   -- follow source count: every valid, non-orphan legacy free pair maps.
   SELECT count(*) INTO v_count FROM (
@@ -641,6 +645,31 @@ BEGIN
 
   SELECT count(*) INTO v_quarantine FROM access_migration_quarantine WHERE status = 'unresolved';
   RAISE NOTICE 'quarantine totals: % unresolved', v_quarantine;
+
+  -- Authorization-impacting quarantine may remain deny-safe only while the
+  -- patched legacy resolver is still authoritative. A new_reads or
+  -- legacy_rollback_closed release must resolve every ambiguous policy or
+  -- relationship instead of silently removing previously intended access.
+  SELECT phase INTO v_phase FROM access_feature_state WHERE feature_key = 'unified_access';
+  SELECT count(*) INTO v_quarantine
+  FROM access_migration_quarantine
+  WHERE status = 'unresolved'
+    AND reason in ('ambiguous_resource_policy', 'ambiguous_legacy_subscription');
+  IF v_phase in ('new_reads', 'legacy_rollback_closed') AND v_quarantine <> 0 THEN
+    RAISE EXCEPTION 'authorization-impacting quarantine has % unresolved rows in phase %', v_quarantine, v_phase;
+  END IF;
+
+  -- Store access products are acceptable only as permanent deny-safe history:
+  -- they must stay archived, unfeatured, and detached from private resources.
+  SELECT count(*) INTO v_count
+  FROM store_scope_quarantine q
+  LEFT JOIN products p ON p.id = q.product_id
+  WHERE p.id IS NULL OR p.status <> 'archived'
+    OR EXISTS (SELECT 1 FROM featured_products f WHERE f.product_id = q.product_id)
+    OR EXISTS (SELECT 1 FROM product_private_resources r WHERE r.product_id = q.product_id);
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'authorization-impacting Store quarantine is not deny-safe: %', v_count;
+  END IF;
 END
 $access_invariants$;
 `;

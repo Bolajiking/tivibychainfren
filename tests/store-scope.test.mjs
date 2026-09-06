@@ -84,3 +84,8 @@ test("Store purchase paths never consult channel membership", async () => {
   ]);
   assert.doesNotMatch(paths.join("\n"), /channel_access_grants|subscriptions|membershipEntitlement|subsOnly|subs_only/);
 });
+
+test("digital product writes return the revision after private delivery is attached", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/0034_store_scope_cleanup.sql", import.meta.url), "utf8");
+  assert.match(sql, /insert into product_private_resources[\s\S]*select \* into v_product from products where id=v_product\.id[\s\S]*return v_product/i);
+});

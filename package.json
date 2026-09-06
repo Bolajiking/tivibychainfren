@@ -15,6 +15,8 @@
     "test": "node --test tests/*.test.mjs",
     "test:commerce-db": "node --test tests/commerce-db-integration.test.mjs && node scripts/commerce-db-integration.mjs",
     "test:access-db": "node --test tests/access-migrations.test.mjs && node scripts/access-migration-check.mjs",
+    "test:access-e2e": "node --test tests/unified-access-e2e.test.mjs",
+    "test:access-e2e:required": "REQUIRE_ACCESS_E2E=1 node --test tests/unified-access-e2e.test.mjs",
     "payments:preflight": "node scripts/payment-mainnet-preflight.mjs",
     "recurring:preflight": "node scripts/recurring-mainnet-preflight.mjs --execute-sandbox",
     "typecheck": "tsc --noEmit"

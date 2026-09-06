@@ -2,11 +2,13 @@
 import { readFile } from "node:fs/promises";
 import { base } from "@base-org/account/node";
 
+await loadLocalEnv();
+
 const BASE_MAINNET_CHAIN_ID = 8453;
 const BASE_MAINNET_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const required = [
   "CDP_API_KEY_ID", "CDP_API_KEY_SECRET", "CDP_WALLET_SECRET", "PAYMASTER_URL",
-  "BASE_SUBSCRIPTION_OWNER_ADDRESS", "CRON_SECRET",
+  "BASE_SUBSCRIPTION_OWNER_ADDRESS", "CRON_SECRET", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY",
 ];
 const failures = [];
 for (const key of required) if (!process.env[key]) failures.push(`${key} is missing`);
@@ -22,8 +24,17 @@ const migration = await readFile(new URL("../supabase/migrations/0033_recurring_
 for (const marker of ["recurring_payment_agreements", "recurring_renewal_attempts", "claim_due_recurring_agreements", "recurring_access_integrity_version", "interval '13 months'", "for update skip locked"]) {
   if (!migration.toLowerCase().includes(marker.toLowerCase())) failures.push(`migration marker missing: ${marker}`);
 }
+const releaseWorkflow = await readFile(new URL("../.github/workflows/access-integration.yml", import.meta.url), "utf8");
+if (!releaseWorkflow.includes("test:access-e2e:required")) failures.push("access-integration.yml does not require the unified access E2E story");
 
 if (failures.length) fail(failures);
+for (const [procedure, expected] of [
+  ["recurring_access_integrity_version", 33],
+  ["store_scope_integrity_version", 34],
+]) {
+  const actual = await supabaseRpc(procedure);
+  if (actual !== expected) fail([`${procedure} is ${String(actual)}, expected ${expected}`]);
+}
 const owner = await base.subscription.getOrCreateSubscriptionOwnerWallet({ walletName: process.env.BASE_SUBSCRIPTION_OWNER_WALLET_NAME || "tivi-recurring-memberships", testnet: false });
 if (owner.address.toLowerCase() !== process.env.BASE_SUBSCRIPTION_OWNER_ADDRESS.toLowerCase()) fail(["CDP wallet does not match BASE_SUBSCRIPTION_OWNER_ADDRESS"]);
 
@@ -66,4 +77,32 @@ console.log(JSON.stringify({
 function fail(messages) {
   console.error(messages.map((message) => `- ${message}`).join("\n"));
   process.exit(1);
+}
+
+async function supabaseRpc(procedure) {
+  const response = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/rpc/${procedure}`, {
+    method: "POST",
+    headers: {
+      apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY}`,
+      "content-type": "application/json",
+    },
+    body: "{}",
+  });
+  if (!response.ok) fail([`Supabase RPC ${procedure} failed (${response.status})`]);
+  return response.json();
+}
+
+async function loadLocalEnv() {
+  for (const relative of ["../.env.local", "../../.env.local", "../../../.env.local"]) {
+    try {
+      const raw = await readFile(new URL(relative, import.meta.url), "utf8");
+      for (const line of raw.split("\n")) {
+        const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
+        if (!match || process.env[match[1]]) continue;
+        process.env[match[1]] = match[2].replace(/^["']|["']$/g, "");
+      }
+      return;
+    } catch { /* try the next repo/worktree location */ }
+  }
 }

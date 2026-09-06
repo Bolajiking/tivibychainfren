@@ -88,6 +88,32 @@ const EXPECTATIONS = [
   ["0031", "table", "content_entitlements", null, "resource-scoped purchased access"],
   ["0031", "table", "access_migration_quarantine", null, "deny-safe legacy migration review"],
   ["0031", "table", "access_feature_state", null, "bounded resolver rollout phase"],
+  ["0032", "column", "payment_intents", "subject_kind", "exact access payment scope"],
+  ["0032", "column", "payment_intents", "accepted_offer_revision", "immutable accepted access price"],
+  ["0032", "column", "payment_intents", "accepted_payout_recipient", "immutable accepted payout"],
+  ["0032", "column", "payment_intents", "provisioning_state", "recoverable grant provisioning"],
+  ["0032", "rpc", "reserve_access_payment_intent", null, "server-owned access quote"],
+  ["0032", "rpc", "confirm_access_payment", null, "confirmed payment evidence"],
+  ["0032", "rpc", "settle_channel_access_intent", null, "atomic channel grant"],
+  ["0032", "rpc", "settle_content_access_intent", null, "atomic exact-content entitlement"],
+  ["0032", "rpc", "access_settlement_integrity_version", null, "access settlement integrity marker"],
+  ["0033", "table", "recurring_payment_agreements", null, "bounded recurring authorization"],
+  ["0033", "table", "recurring_renewal_attempts", null, "idempotent renewal attempts"],
+  ["0033", "rpc", "reserve_recurring_agreement", null, "server-owned recurring agreement"],
+  ["0033", "rpc", "begin_recurring_renewal_attempt", null, "single-flight renewal"],
+  ["0033", "rpc", "settle_recurring_renewal", null, "atomic recurring grant"],
+  ["0033", "rpc", "disable_recurring_agreement", null, "renewal cancellation"],
+  ["0033", "rpc", "confirm_recurring_revocation", null, "permission revocation evidence"],
+  ["0033", "rpc", "recurring_access_integrity_version", null, "recurring integrity marker"],
+  ["0034", "table", "product_private_resources", null, "private digital delivery"],
+  ["0034", "column", "products", "fulfillment_kind", "physical/digital Store scope"],
+  ["0034", "rpc", "store_scope_integrity_version", null, "Store scope integrity marker"],
+];
+
+const INTEGRITY_VERSIONS = [
+  ["0032", "access_settlement_integrity_version", 32],
+  ["0033", "recurring_access_integrity_version", 33],
+  ["0034", "store_scope_integrity_version", 34],
 ];
 
 const LEGACY_PAYMENT_RESERVATIONS = [
@@ -111,17 +137,18 @@ async function loadEnv() {
     key: process.env.SUPABASE_SERVICE_ROLE_KEY || "",
   };
   if (out.url && out.key) return out;
-  try {
-    const raw = await readFile(new URL("../.env.local", import.meta.url), "utf8");
-    for (const line of raw.split("\n")) {
-      const m = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
-      if (!m) continue;
-      const v = m[2].replace(/^["']|["']$/g, "");
-      if (!out.url && (m[1] === "NEXT_PUBLIC_SUPABASE_URL" || m[1] === "SUPABASE_URL")) out.url = v;
-      if (!out.key && m[1] === "SUPABASE_SERVICE_ROLE_KEY") out.key = v;
-    }
-  } catch {
-    // env vars only
+  for (const relative of ["../.env.local", "../../.env.local", "../../../.env.local"]) {
+    try {
+      const raw = await readFile(new URL(relative, import.meta.url), "utf8");
+      for (const line of raw.split("\n")) {
+        const m = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
+        if (!m) continue;
+        const v = m[2].replace(/^["']|["']$/g, "");
+        if (!out.url && (m[1] === "NEXT_PUBLIC_SUPABASE_URL" || m[1] === "SUPABASE_URL")) out.url = v;
+        if (!out.key && m[1] === "SUPABASE_SERVICE_ROLE_KEY") out.key = v;
+      }
+      if (out.url && out.key) return out;
+    } catch { /* try the next repo/worktree location */ }
   }
   return out;
 }
@@ -175,6 +202,16 @@ async function main() {
   try { reservationVersion = await callRpc(url, key, "payment_reservation_integrity_version", {}); } catch { /* drift */ }
   if (reservationVersion !== 30) {
     missing.push({ migration: "0030", label: "payment_reservation_integrity_version", why: "version marker is not 30" });
+  }
+  for (const [migration, procedure, expected] of INTEGRITY_VERSIONS) {
+    let actual;
+    try { actual = await callRpc(url, key, procedure, {}); } catch { /* drift */ }
+    if (actual === expected) {
+      console.log(`  ok       ${migration}  rpc    ${procedure} = ${expected}`);
+    } else {
+      console.log(`  MISSING  ${migration}  rpc    ${procedure}   <- version marker is not ${expected}`);
+      missing.push({ migration, label: procedure, why: `version marker is not ${expected}` });
+    }
   }
 
   if (missing.length === 0) {

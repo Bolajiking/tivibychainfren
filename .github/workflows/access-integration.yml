@@ -1,0 +1,41 @@
+name: Access integration
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: access-integration-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  access-integration:
+    runs-on: ubuntu-latest
+    environment: access-integration
+    timeout-minutes: 25
+    env:
+      ACCESS_E2E_SUPABASE_URL: ${{ secrets.ACCESS_E2E_SUPABASE_URL }}
+      ACCESS_E2E_SERVICE_ROLE_KEY: ${{ secrets.ACCESS_E2E_SERVICE_ROLE_KEY }}
+      ACCESS_E2E_DATABASE_URL: ${{ secrets.ACCESS_DATABASE_URL }}
+      ACCESS_DATABASE_URL: ${{ secrets.ACCESS_DATABASE_URL }}
+      REQUIRE_ACCESS_DATABASE_CHECK: "1"
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.ACCESS_E2E_SUPABASE_URL }}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.ACCESS_E2E_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.ACCESS_E2E_SERVICE_ROLE_KEY }}
+      NEXT_PUBLIC_PRIVY_APP_ID: ${{ secrets.ACCESS_E2E_PRIVY_APP_ID }}
+      PRIVY_APP_SECRET: ${{ secrets.ACCESS_E2E_PRIVY_APP_SECRET }}
+      NEXT_PUBLIC_BASE_RPC_URL: ${{ secrets.ACCESS_E2E_BASE_RPC_URL }}
+      BASE_RPC_URL: ${{ secrets.ACCESS_E2E_BASE_RPC_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node scripts/schema-drift-check.mjs
+      - run: node scripts/access-migration-check.mjs
+      - run: npm run test:access-e2e:required
+      - run: npm run build

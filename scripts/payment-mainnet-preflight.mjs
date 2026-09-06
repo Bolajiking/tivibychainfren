@@ -49,7 +49,13 @@ const schemaResponse = await fetch(`${supabaseUrl}/rest/v1/`, {
 });
 if (!schemaResponse.ok) fail(`Supabase schema request failed (${schemaResponse.status})`);
 const schema = await schemaResponse.json();
-for (const table of ["payment_intents", "privy_transfer_actions", "payment_recovery_cases", "commerce_checkout_sessions", "commerce_entitlements", "commerce_purchase_claims", "order_delivery_envelopes"]) {
+for (const table of [
+  "payment_intents", "privy_transfer_actions", "payment_recovery_cases", "commerce_checkout_sessions",
+  "commerce_entitlements", "commerce_purchase_claims", "order_delivery_envelopes", "channel_follows",
+  "channel_access_plans", "channel_access_grants", "content_access_policies", "content_entitlements",
+  "access_migration_quarantine", "access_feature_state", "recurring_payment_agreements",
+  "recurring_renewal_attempts", "product_private_resources",
+]) {
   if (!schema.paths?.[`/${table}`]) fail(`production schema is missing table ${table}`);
 }
 for (const procedure of [
@@ -63,10 +69,13 @@ for (const procedure of [
   "settle_channel_access_intent", "settle_content_access_intent",
   "claim_pending_access_payments", "reject_access_payment_evidence",
   "access_settlement_integrity_version",
+  "reserve_recurring_agreement", "begin_recurring_renewal_attempt", "mark_recurring_charge_submitted",
+  "settle_recurring_renewal", "disable_recurring_agreement", "confirm_recurring_revocation",
+  "recurring_access_integrity_version", "write_creator_product_with_resource", "store_scope_integrity_version",
 ]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
-ok("production payment schema and atomic settlement procedures through migration 0027");
+ok("production payment, access, recurring, and Store procedures through migration 0034");
 const intentSchema = schema.definitions?.payment_intents ?? schema.components?.schemas?.payment_intents;
 const intentSchemaText = JSON.stringify(intentSchema ?? {});
 if (!intentSchemaText.includes("client_operation_id") || !intentSchemaText.includes("superseded_at")) {
@@ -79,6 +88,15 @@ for (const column of ["subject_kind", "accepted_offer_revision", "accepted_payou
 const accessSettlementVersion = await supabaseRpc("access_settlement_integrity_version", {});
 if (accessSettlementVersion !== 32) fail("access settlement integrity marker is not migration 0032");
 ok("exact-scope payment confirmation and recoverable provisioning through migration 0032");
+for (const [procedure, expected] of [
+  ["access_settlement_integrity_version", 32],
+  ["recurring_access_integrity_version", 33],
+  ["store_scope_integrity_version", 34],
+]) {
+  const actual = await supabaseRpc(procedure, {});
+  if (actual !== expected) fail(`${procedure} is ${String(actual)}, expected ${expected}`);
+}
+ok("unified access integrity markers through migration 0034");
 const commerceReservationRpc = JSON.stringify(schema.paths?.["/rpc/reserve_commerce_payment_intent"] ?? {});
 if (!commerceReservationRpc.includes("p_offer_revision") || !commerceReservationRpc.includes("p_amount_usdc_units")) {
   fail("production payment operation subject binding from migration 0029 is missing");

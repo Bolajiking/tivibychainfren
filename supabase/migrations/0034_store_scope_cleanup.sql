@@ -226,6 +226,10 @@ begin
   elsif p_resource_action='clear' then
     delete from product_private_resources where product_id=v_product.id;
   end if;
+  -- Resource changes bump the offer revision through the private-resource
+  -- trigger. Return that authoritative post-trigger row so an immediate quote
+  -- is not rejected as stale.
+  select * into v_product from products where id=v_product.id;
   return v_product;
 end;
 $$;
