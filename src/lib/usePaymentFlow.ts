@@ -29,6 +29,8 @@ interface RunArgs {
   moment: MoneyMoment;
   amountUsd: number;
   recipient?: string;
+  planId?: string;
+  offerRevision?: number;
   /** local access keys to mark unlocked after server settlement (unlock/subscribe) */
   unlockKeys?: string[];
   /** gated resource being unlocked/tipped (drives server-side DB writes) */
@@ -113,7 +115,7 @@ export function usePaymentFlow() {
   }, [finishLocalPayment, grantLocalAccess]);
 
   const run = useCallback(
-    async ({ moment, amountUsd, recipient, unlockKeys = [], resource, product, checkoutSessionId, message, sender, recipientName }: RunArgs): Promise<PaymentRunResult | null> => {
+    async ({ moment, amountUsd, recipient, planId, offerRevision, unlockKeys = [], resource, product, checkoutSessionId, message, sender, recipientName }: RunArgs): Promise<PaymentRunResult | null> => {
       if (!inFlight.current.tryAcquire()) return null;
       setIsBusy(true);
       try {
@@ -127,7 +129,7 @@ export function usePaymentFlow() {
         const existing = pendingSettlement ?? loadPendingPayment(activeUser.walletAddress);
         if (existing) {
           setPendingSettlement(existing);
-          if (!samePendingSettlement(existing, { moment, amountUsd, recipient, resource, product, checkoutSessionId })) {
+          if (!samePendingSettlement(existing, { moment, amountUsd, recipient, planId, offerRevision, resource, product, checkoutSessionId })) {
             setPhase("error");
             setErrorCode("payment_pending");
             setError(paymentErrorMessage("payment_pending"));
@@ -161,7 +163,7 @@ export function usePaymentFlow() {
           let paymentAction: PendingPaymentAction;
           let actionPersisted = existingAction !== null;
           if (existingAction) {
-            if (!samePendingPaymentAction(existingAction, { moment, amountUsd, recipient, resource, product, checkoutSessionId })) {
+            if (!samePendingPaymentAction(existingAction, { moment, amountUsd, recipient, planId, offerRevision, resource, product, checkoutSessionId })) {
               throw new Error("payment_pending");
             }
             paymentAction = existingAction;
@@ -176,6 +178,7 @@ export function usePaymentFlow() {
               walletAddress: activeUser.walletAddress,
               amountUsd,
               creatorId: recipient,
+              planId,
               resource,
               productId: product?.id,
               checkoutSessionId,
@@ -188,6 +191,7 @@ export function usePaymentFlow() {
             // Never silently charge a server price that differs from the amount the
             // viewer just approved on the checkout surface.
             if (paymentAmount !== amountUsd) throw new Error("price_or_product_changed");
+            if (offerRevision !== undefined && quote.offerRevision !== offerRevision) throw new Error("price_or_product_changed");
             if (moment === "buy") {
               // Only the quote's server-derived fulfilment kind can decide whether
               // payment is allowed. Product fields in the browser are display-only.
@@ -202,6 +206,8 @@ export function usePaymentFlow() {
               payer: activeUser.walletAddress,
               recipient: paymentRecipient,
               amountUsd: paymentAmount,
+              planId,
+              offerRevision: quote.offerRevision,
               resource,
               product,
               checkoutSessionId,

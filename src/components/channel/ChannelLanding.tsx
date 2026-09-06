@@ -29,6 +29,8 @@ import { cn, formatCount } from "@/lib/cn";
 import { variantSurfaces } from "@/lib/creator-theme";
 import { useChannelLiveStream } from "@/lib/useChannelLiveStream";
 import type { Creator, Stream, Video, Product } from "@/lib/types";
+import { useViewerAccess } from "@/lib/useViewerAccess";
+import { channelPlanTerm } from "@/lib/access-ui";
 
 /**
  * F1, idle arrival — the bento landing.
@@ -82,6 +84,7 @@ export function ChannelLanding({
   const isOwner = matchesAny(wallets, creator.creatorId);
   const following = hydrated && isFollowing(creator.creatorId);
   const surfaces = variantSurfaces(creator.themeVariant);
+  const channelAccess = useViewerAccess({ username: creator.username });
 
   const latestVideo = videos[0];
   const restVideos = videos.slice(1);
@@ -307,6 +310,25 @@ export function ChannelLanding({
           </>
         )}
 
+        {(isOwner || channelAccess.access.allowed || channelAccess.access.reason === "payment_confirmed" || channelAccess.choices.some((choice) => choice.kind === "channel")) && (
+          <section className="mt-4 rounded-[18px] border border-white/[0.08] bg-creator-card p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[13.5px] font-semibold text-ink-soft">Channel access</div>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+                  {isOwner ? "Choose whether your channel is free, one-time, fixed-term, or recurring." : "Membership is optional and separate from following this channel for free."}
+                </p>
+              </div>
+              {isOwner ? <Button asChild size="sm" variant="secondary"><Link href="/dashboard/monetization">Manage access</Link></Button>
+                : channelAccess.access.allowed ? <Button size="sm" variant="secondary" disabled>Access active</Button>
+                : <Button size="sm" variant="accent" onClick={() => setGateOpen(true)}>{channelAccess.access.reason === "payment_confirmed" ? "Access pending" : "View options"}</Button>}
+            </div>
+            {!isOwner && channelAccess.plans.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{channelAccess.plans.map((plan) => (
+              <span key={`${plan.planId}:${plan.revision}`} className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[10px] text-faint">{plan.name} · {channelPlanTerm(plan)}</span>
+            ))}</div>}
+          </section>
+        )}
+
         {/* ── What's next: the one card that says when to come back.
             Live → it becomes the second way into the stream (after the banner)
             and reverts to the schedule/last-live line when the stream ends. */}
@@ -461,18 +483,12 @@ export function ChannelLanding({
         open={gateOpen}
         onOpenChange={setGateOpen}
         creatorName={creator.displayName}
+        creatorUsername={creator.username}
         recipient={creator.creatorId}
         contextLabel={creator.displayName}
-        oneTimeAmount={currentStream?.viewMode === "one-time" ? currentStream.amount : 3}
-        monthlyAmount={currentStream?.viewMode === "monthly" ? currentStream.amount : 9}
-        unlockKeys={{
-          "one-time": currentStream ? [`stream_access_${currentStream.playbackId}`] : [],
-          monthly: [`creator_access_${creator.creatorId}`],
-        }}
-        resource={currentStream ? { kind: "stream", playbackId: currentStream.playbackId } : undefined}
-        onUnlocked={(door) => {
-          toast.success(door === "monthly" ? "You're in" : "Unlocked");
-        }}
+        choices={channelAccess.choices.filter((choice) => choice.kind === "channel")}
+        recurringSpender={channelAccess.recurringSpender}
+        onUnlocked={() => { channelAccess.refresh(); toast.success("Channel access active"); }}
       />
 
       {!isOwner && (

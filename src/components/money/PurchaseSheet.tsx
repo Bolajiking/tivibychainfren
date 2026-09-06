@@ -143,6 +143,7 @@ export function PurchaseSheet({
               ]}
             />
             <p className="text-[12px] leading-relaxed text-muted">{receipt.outcome === "settled" ? purchaseReceiptDetail(fulfillmentKind) : "Your USDC transfer is confirmed. Keep this reference—support can trace it, and you should not pay again."}</p>
+            {receipt.outcome === "settled" && fulfillmentKind === "digital" && <p className="mt-2 text-[11px] text-faint">Access this purchase anytime from Wallet → Purchases.</p>}
             {onFollow && (
               <div className="flex items-center gap-3 rounded-[14px] border border-white/[0.08] bg-canvas p-3.5">
                 <div className="flex-1 text-[13px] text-ink-dim">Never miss a drop</div>

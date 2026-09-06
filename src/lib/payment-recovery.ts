@@ -110,13 +110,15 @@ export function parsePendingPaymentAction(value: string | null, payer: string): 
 
 export function samePendingPaymentAction(
   pending: PendingPaymentAction,
-  requested: Omit<Pick<PendingPaymentAction, "moment" | "amountUsd" | "recipient" | "resource" | "product" | "checkoutSessionId">, "recipient">
+  requested: Omit<Pick<PendingPaymentAction, "moment" | "amountUsd" | "recipient" | "planId" | "offerRevision" | "resource" | "product" | "checkoutSessionId">, "recipient">
     & { recipient?: string },
 ) {
   if (pending.moment !== requested.moment || pending.amountUsd !== requested.amountUsd) return false;
   if (requested.recipient && pending.recipient.toLowerCase() !== requested.recipient.toLowerCase()) return false;
   if ((pending.resource?.kind ?? null) !== (requested.resource?.kind ?? null)) return false;
   if ((pending.resource?.playbackId ?? null) !== (requested.resource?.playbackId ?? null)) return false;
+  if ((pending.planId ?? null) !== (requested.planId ?? null)) return false;
+  if ((pending.offerRevision ?? null) !== (requested.offerRevision ?? null)) return false;
   if ((pending.product?.id ?? null) !== (requested.product?.id ?? null)) return false;
   return (pending.checkoutSessionId ?? null) === (requested.checkoutSessionId ?? null);
 }

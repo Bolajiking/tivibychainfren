@@ -15,6 +15,9 @@ import { PersonaSwitch } from "@/components/nav/PersonaSwitch";
 import { fundWallet, withdrawToAddress, cashOut } from "@/lib/payments/wallet-actions";
 import { refreshBalance } from "@/lib/payments/refresh";
 import { paymentCapabilities } from "@/lib/payments/capabilities";
+import { getUsdcBalance } from "@/lib/payments/balance";
+import { getAccessToken } from "@/lib/auth/privy-bridge";
+import { groupPurchases, type PurchaseItem } from "@/lib/access-ui";
 
 const PRESETS = [10, 20, 50];
 const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
@@ -32,9 +35,14 @@ export function WalletSheet() {
   const [copied, setCopied] = useState(false);
   const [cashAmount, setCashAmount] = useState("");
   const [destination, setDestination] = useState("");
+  const [baseAccountBalance, setBaseAccountBalance] = useState<number | null>(null);
+  const [showPurchases, setShowPurchases] = useState(false);
+  const [purchases, setPurchases] = useState<PurchaseItem[]>([]);
+  const [purchasesState, setPurchasesState] = useState<"idle" | "loading" | "ready" | "error">("idle");
 
   const open = wallet !== "idle";
   const walletAddress = user?.walletAddress;
+  const baseAccountAddress = user?.walletAddresses.find((address) => address.toLowerCase() !== walletAddress?.toLowerCase()) ?? null;
 
   // Close the sheet after in-sheet navigation, such as switching personas.
   const pathname = usePathname();
@@ -48,8 +56,11 @@ export function WalletSheet() {
 
   // Pull the live on-chain balance whenever the wallet opens (no-op in mock).
   useEffect(() => {
-    if (open && walletAddress) void refreshBalance();
-  }, [open, walletAddress]);
+    if (open && walletAddress) {
+      void refreshBalance();
+      if (baseAccountAddress) void getUsdcBalance(baseAccountAddress).then(setBaseAccountBalance).catch(() => undefined);
+    }
+  }, [open, walletAddress, baseAccountAddress]);
 
   // Keep the balance fresh when the user returns to the tab (e.g. after an
   // onramp/offramp handoff completes in another window).
@@ -87,8 +98,33 @@ export function WalletSheet() {
 
   async function onRefresh() {
     setRefreshing(true);
-    await refreshBalance();
+    await Promise.all([refreshBalance(), baseAccountAddress ? getUsdcBalance(baseAccountAddress).then(setBaseAccountBalance).catch(() => undefined) : Promise.resolve()]);
     setTimeout(() => setRefreshing(false), 500);
+  }
+
+  async function togglePurchases() {
+    const next = !showPurchases;
+    setShowPurchases(next);
+    if (!next || purchasesState === "ready") return;
+    setPurchasesState("loading");
+    const token = await getAccessToken();
+    if (!token) { setPurchasesState("error"); return; }
+    try {
+      const response = await fetch("/api/purchases", { cache: "no-store", headers: { authorization: `Bearer ${token}` } });
+      const result = await response.json() as { ok?: boolean; items?: PurchaseItem[] };
+      if (!response.ok || !result.ok || !Array.isArray(result.items)) throw new Error("purchases_unavailable");
+      setPurchases(result.items);
+      setPurchasesState("ready");
+    } catch { setPurchasesState("error"); }
+  }
+
+  async function accessDigital(orderId: string) {
+    const token = await getAccessToken();
+    if (!token) return toast.error("Sign in again to access this purchase");
+    const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/digital`, { headers: { authorization: `Bearer ${token}` }, cache: "no-store" });
+    const result = await response.json().catch(() => null) as { ok?: boolean; url?: string } | null;
+    if (!response.ok || !result?.url) return toast.error("This digital file is currently unavailable");
+    window.location.assign(result.url);
   }
 
   async function copyAddress() {
@@ -250,11 +286,16 @@ export function WalletSheet() {
               <button onClick={copyAddress} className="mt-3 flex w-full items-center gap-3 rounded-[13px] border border-white/[0.08] bg-white/[0.03] px-3.5 py-2.5 text-left transition-colors tap hover:border-white/[0.16]">
                 <span className="flex size-8 items-center justify-center rounded-full bg-beam/[0.16] text-beam-soft"><Wallet className="size-[16px]" /></span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[11px] font-semibold text-ink-dim">USDC · Base</span>
+                  <span className="block text-[11px] font-semibold text-ink-dim">Embedded wallet · USDC on Base</span>
                   <span className="block truncate font-mono text-[11px] text-faint">{user.walletAddress}</span>
                 </span>
                 {copied ? <Check className="size-4 shrink-0 text-earn" /> : <Copy className="size-4 shrink-0 text-faint" />}
               </button>
+
+              <div className="mt-2 flex items-center justify-between rounded-[13px] border border-white/[0.08] bg-white/[0.03] px-3.5 py-2.5">
+                <span><span className="block text-[11px] font-semibold text-ink-dim">Base Account</span><span className="block font-mono text-[10.5px] text-faint">{baseAccountAddress ? `${baseAccountAddress.slice(0, 8)}…${baseAccountAddress.slice(-6)}` : "Not linked"}</span></span>
+                <span className="receipt text-[13px] text-ink-dim">{baseAccountAddress ? baseAccountBalance === null ? "Checking…" : `$${formatAmt(baseAccountBalance)} USDC` : "—"}</span>
+              </div>
 
               <div className="mt-4 flex gap-7 border-b border-white/[0.07] pb-4">
                 <div>
@@ -271,6 +312,12 @@ export function WalletSheet() {
                 <button onClick={() => setWalletView("add")} className="flex h-[46px] items-center justify-center rounded-[13px] bg-white text-[13px] font-bold text-[#080808] transition-colors tap hover:bg-white/90">Add money</button>
                 <button onClick={() => setWalletView("cashout")} className="flex h-[46px] items-center justify-center rounded-[13px] border border-white/[0.16] text-[13px] font-semibold text-white transition-colors tap hover:bg-white/[0.05]">Cash out</button>
               </div>
+
+              <button onClick={togglePurchases} className="mt-4 flex w-full items-center justify-between rounded-[13px] border border-white/[0.10] bg-white/[0.035] px-3.5 py-3 text-left">
+                <span><span className="block text-[12.5px] font-semibold text-ink-soft">Purchases</span><span className="mt-0.5 block text-[10.5px] text-faint">Channel, content, digital and physical</span></span>
+                <span className="text-[11px] text-beam-soft">{showPurchases ? "Hide" : "Open"}</span>
+              </button>
+              {showPurchases && <PurchasesPanel state={purchasesState} items={purchases} onDigital={accessDigital} />}
 
               <div className="mt-6 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Recent</div>
               <div className="stagger mt-3 flex max-h-[200px] flex-col gap-3.5 overflow-y-auto md:max-h-[280px]">
@@ -309,6 +356,43 @@ function LedgerRow({ tx }: { tx: WalletTx }) {
       </div>
     </div>
   );
+}
+
+function PurchasesPanel({ state, items, onDigital }: { state: "idle" | "loading" | "ready" | "error"; items: PurchaseItem[]; onDigital: (orderId: string) => void }) {
+  if (state === "idle" || state === "loading") return <div className="mt-3 rounded-xl border border-white/8 p-4 text-center text-[11px] text-faint">Loading purchases…</div>;
+  if (state === "error") return <div className="mt-3 rounded-xl border border-white/8 p-4 text-center text-[11px] text-faint">Purchases are temporarily unavailable.</div>;
+  if (!items.length) return <div className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-center text-[11px] text-faint">No purchases yet.</div>;
+  const groups = groupPurchases(items);
+  return <div className="mt-3 max-h-[280px] space-y-4 overflow-y-auto rounded-[13px] border border-white/[0.08] bg-black/15 p-3">
+    {(["channel", "content", "digital", "physical"] as const).map((kind) => groups[kind].length ? <section key={kind}>
+      <div className="mb-2 text-[9.5px] font-semibold uppercase tracking-[0.1em] text-faint">{purchaseGroupLabel(kind)}</div>
+      <div className="space-y-2">{groups[kind].map((item) => <div key={item.id} className="rounded-[11px] bg-white/[0.04] p-2.5">
+        <div className="flex items-center justify-between gap-2"><span className="truncate text-[11.5px] font-medium text-ink-dim">{purchaseTitle(item)}</span><span className="shrink-0 text-[9.5px] font-semibold uppercase text-beam-soft">{purchaseState(item.state)}</span></div>
+        <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-faint"><span>{purchaseDetail(item)}</span>{kind === "digital" && item.state === "available" && typeof item.orderId === "string" ? <button onClick={() => onDigital(item.orderId as string)} className="font-semibold text-beam-soft">Access</button> : kind === "content" && typeof item.creatorUsername === "string" && typeof item.resourceId === "string" ? <a href={`/${item.creatorUsername}/${item.resourceKind === "livestream" ? "live" : `video/${item.resourceId}`}`} className="font-semibold text-beam-soft">Watch</a> : null}</div>
+      </div>)}</div>
+    </section> : null)}
+  </div>;
+}
+
+function purchaseGroupLabel(kind: PurchaseItem["kind"]) {
+  return kind === "channel" ? "Channel access" : kind === "content" ? "Videos & livestreams" : kind === "digital" ? "Digital items" : "Physical orders";
+}
+function purchaseTitle(item: PurchaseItem) {
+  if (typeof item.name === "string") return item.name;
+  if (item.kind === "channel") return typeof item.creatorName === "string" ? item.creatorName : "Channel access";
+  if (item.kind === "content") return item.resourceKind === "livestream" ? "Livestream access" : "Replay access";
+  return "Purchase";
+}
+function purchaseState(state: string) {
+  return state === "access_pending" ? "Access pending" : state === "available" ? "Ready" : state.replaceAll("_", " ");
+}
+function purchaseDetail(item: PurchaseItem) {
+  if (item.state === "access_pending") return "Payment confirmed · do not pay again";
+  if (item.state === "grace") return "Grace period · access remains active";
+  if (item.state === "expired") return "Access expired";
+  if (item.state === "cancelled") return "Cancelled";
+  if (item.kind === "physical") return item.state === "delivered" ? "Delivered" : `Delivery · ${purchaseState(item.state)}`;
+  return item.kind === "digital" ? "Private delivery" : "Purchased access";
 }
 
 function iconFor(kind: WalletTx["kind"]) {

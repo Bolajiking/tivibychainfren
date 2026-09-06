@@ -25,7 +25,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ username
   const db = supabaseAdmin();
   if (!db) {
     if (!MOCK_MODE) return unavailable();
-    return NextResponse.json({ ok: true, plans: [], recurringCheckoutAvailable });
+    return NextResponse.json({ ok: true, plans: [], recurringCheckoutAvailable, recurringSpender: recurringCheckoutAvailable ? process.env.BASE_SUBSCRIPTION_OWNER_ADDRESS : null });
   }
   const result = await db.rpc("get_channel_access_plans", {
     p_creator_id: creator.creatorId.toLowerCase(),
@@ -44,6 +44,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ username
     ok: true,
     plans,
     recurringCheckoutAvailable,
+    recurringSpender: recurringCheckoutAvailable ? process.env.BASE_SUBSCRIPTION_OWNER_ADDRESS : null,
     ...(includeHistory ? { payoutRecipient: String(payoutResult?.data ?? creator.creatorId).toLowerCase() } : {}),
   }, { headers: { "cache-control": "no-store" } });
 }

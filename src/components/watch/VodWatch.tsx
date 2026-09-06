@@ -16,7 +16,9 @@ import { ProductCard } from "@/components/cards/Cards";
 import { Player } from "@/components/watch/Player";
 import { useSession } from "@/lib/store/session";
 import { useAuthIntent } from "@/lib/auth/useAuthIntent";
-import { hasAccess, matchesAny } from "@/lib/access";
+import { matchesAny } from "@/lib/access";
+import { useViewerAccess } from "@/lib/useViewerAccess";
+import { watchAccessState } from "@/lib/access-ui";
 import { formatCount } from "@/lib/cn";
 import { normalizeChatText } from "@/lib/realtime-state";
 import { postVideoComment } from "@/lib/video-client";
@@ -25,7 +27,7 @@ import type { Creator, Video, VodComment, Product } from "@/lib/types";
 
 export function VodWatch({ creator, video, initialComments, products }: { creator: Creator; video: Video; initialComments: VodComment[]; products: Product[] }) {
   const { user, requireAuth, getAuthedUser } = useAuthIntent("viewer");
-  const { isFollowing, follow: rememberFollow, isUnlocked } = useSession();
+  const { isFollowing, follow: rememberFollow } = useSession();
   const [gateOpen, setGateOpen] = useState(false);
   const [tipOpen, setTipOpen] = useState(false);
   const [buy, setBuy] = useState<Product | null>(null);
@@ -36,12 +38,16 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
   const wallets = user?.walletAddresses ?? [];
   const isOwner = matchesAny(wallets, creator.creatorId);
   const following = isFollowing(creator.creatorId);
-  const unlocked = isUnlocked(`video_access_${video.playbackId}`) || isUnlocked(`creator_access_${creator.creatorId}`);
-  const gated = video.viewMode !== "free";
-  // The owner always has access to their own replay — never gate them out of it.
-  const locked = !isOwner && gated && !unlocked && !hasAccess({ resource: video, wallets });
+  const viewerAccess = useViewerAccess({ username: creator.username, resourceKind: "video", resourceId: video.playbackId,
+    legacyFree: video.viewMode === "free", legacyAmountUsd: video.amount });
+  const accessState = watchAccessState(viewerAccess.access);
+  const locked = viewerAccess.state !== "ready" || !viewerAccess.access.allowed;
 
-  useEffect(() => { if (locked) setGateOpen(true); }, [locked]);
+  useEffect(() => {
+    if (viewerAccess.state !== "ready" || !locked || accessState.action !== "buy") return;
+    const frame = requestAnimationFrame(() => setGateOpen(true));
+    return () => cancelAnimationFrame(frame);
+  }, [viewerAccess.state, locked, accessState.action]);
 
   /** F3 — one tap, and the creator owns the relationship. */
   function follow() {
@@ -104,9 +110,9 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
         {locked ? (
           <>
             <div className="absolute inset-0 backdrop-blur-[3px]" style={{ background: "rgba(4,4,6,.55)" }} />
-            <button onClick={() => setGateOpen(true)} className="absolute inset-0 flex flex-col items-center justify-center gap-3">
+            <button disabled={accessState.action === "unavailable"} onClick={() => setGateOpen(true)} className="absolute inset-0 flex flex-col items-center justify-center gap-3 disabled:cursor-default">
               <span className="flex size-14 items-center justify-center rounded-[16px] border border-white/[0.14] bg-white/[0.06] text-ink-dim"><Lock className="size-6" /></span>
-              <span className="text-xs font-semibold text-ink-dim">Unlock to watch the full replay</span>
+              <span className="text-xs font-semibold text-ink-dim">{viewerAccess.state === "loading" ? "Checking access…" : accessState.detail}</span>
             </button>
           </>
         ) : (
@@ -206,15 +212,14 @@ export function VodWatch({ creator, video, initialComments, products }: { creato
         open={gateOpen}
         onOpenChange={setGateOpen}
         creatorName={creator.displayName}
+        creatorUsername={creator.username}
         recipient={creator.creatorId}
         contextLabel={`${creator.displayName} · ${video.title}`}
-        oneTimeAmount={video.viewMode === "one-time" ? video.amount : 7}
-        monthlyAmount={9}
-        unlockKeys={{
-          "one-time": [`video_access_${video.playbackId}`],
-          monthly: [`creator_access_${creator.creatorId}`],
-        }}
+        choices={viewerAccess.choices}
+        recurringSpender={viewerAccess.recurringSpender}
+        accessPending={accessState.action === "recover"}
         resource={{ kind: "video", playbackId: video.playbackId }}
+        onUnlocked={() => viewerAccess.refresh()}
       />
       <TipSheet
         open={tipOpen}

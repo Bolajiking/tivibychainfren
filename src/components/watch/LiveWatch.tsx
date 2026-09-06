@@ -20,7 +20,9 @@ import { Tile, Avatar } from "@/components/ui/Media";
 import { useSession } from "@/lib/store/session";
 import { useAuthIntent } from "@/lib/auth/useAuthIntent";
 import { followCreator } from "@/lib/profile-client";
-import { hasAccess, matchesAny } from "@/lib/access";
+import { matchesAny } from "@/lib/access";
+import { useViewerAccess } from "@/lib/useViewerAccess";
+import { watchAccessState } from "@/lib/access-ui";
 import { MOCK_MODE } from "@/lib/config";
 import { cn } from "@/lib/cn";
 import { canFeatureProduct } from "@/lib/product-availability";
@@ -54,7 +56,7 @@ export function LiveWatch({
 }) {
   const router = useRouter();
   const { requireAuth } = useAuthIntent();
-  const { user, isFollowing, follow, isUnlocked } = useSession();
+  const { user, isFollowing, follow } = useSession();
   const [liveStream, setLiveStream] = useState<Stream>(stream);
   const [messages, setMessages] = useState<ChatMessage[]>(initialChat);
   const [featuredItems, setFeaturedItems] = useState<FeaturedProductWithProduct[]>(featured);
@@ -67,10 +69,11 @@ export function LiveWatch({
   const wallets = user?.walletAddresses ?? [];
   const isOwner = matchesAny(wallets, creator.creatorId);
   const following = isFollowing(creator.creatorId);
-  const unlocked = isUnlocked(`stream_access_${liveStream.playbackId}`) || isUnlocked(`creator_access_${creator.creatorId}`);
-  const gated = liveStream.viewMode !== "free";
-  // The owner is never gated out of their own stream.
-  const locked = !isOwner && gated && !unlocked && !hasAccess({ resource: liveStream, wallets });
+  const viewerAccess = useViewerAccess({ username: creator.username, resourceKind: "stream", resourceId: liveStream.playbackId,
+    legacyFree: liveStream.viewMode === "free", legacyAmountUsd: liveStream.amount });
+  const accessState = watchAccessState(viewerAccess.access);
+  // Playback authorization is server-confirmed; local session hints never open the player.
+  const locked = viewerAccess.state !== "ready" || !viewerAccess.access.allowed;
   // Ended while watching (started active, now idle) — a calm close for the fan.
   const ended = !liveStream.isActive && !isOwner;
   const availableFeaturedItems = featuredItems.filter((item) => canFeatureProduct(item.product));
@@ -148,8 +151,10 @@ export function LiveWatch({
 
   // Open the gate automatically when a locked viewer lands.
   useEffect(() => {
-    if (locked) setGateOpen(true);
-  }, [locked]);
+    if (viewerAccess.state !== "ready" || !locked || accessState.action !== "buy") return;
+    const frame = requestAnimationFrame(() => setGateOpen(true));
+    return () => cancelAnimationFrame(frame);
+  }, [viewerAccess.state, locked, accessState.action]);
 
   // When it ends, drift back to the channel — the live surface never lingers.
   useEffect(() => {
@@ -307,7 +312,12 @@ export function LiveWatch({
               <Play className="ml-1 size-6 fill-white text-white" />
             </span>
           </div>
-        ) : null}
+        ) : (
+          <button disabled={accessState.action === "unavailable"} onClick={() => setGateOpen(true)} className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/55 px-5 text-center backdrop-blur-[3px] disabled:cursor-default">
+            <span className="flex size-14 items-center justify-center rounded-[16px] border border-white/[0.14] bg-white/[0.06] text-ink-dim"><Play className="size-5" /></span>
+            <span className="text-[13px] font-semibold text-ink-dim">{viewerAccess.state === "loading" ? "Checking access…" : accessState.detail}</span>
+          </button>
+        )}
 
         {alert && <DonationAlert amount={alert.amount} message={alert.message} creatorName={creator.displayName} onDone={() => setAlert(null)} />}
 
@@ -450,15 +460,14 @@ export function LiveWatch({
         open={gateOpen}
         onOpenChange={setGateOpen}
         creatorName={creator.displayName}
+        creatorUsername={creator.username}
         recipient={creator.creatorId}
         contextLabel={`${creator.displayName} · ${stream.title}`}
-        oneTimeAmount={liveStream.viewMode === "one-time" ? liveStream.amount : 3}
-        monthlyAmount={liveStream.viewMode === "monthly" ? liveStream.amount : 9}
-        unlockKeys={{
-          "one-time": [`stream_access_${liveStream.playbackId}`],
-          monthly: [`creator_access_${creator.creatorId}`],
-        }}
+        choices={viewerAccess.choices}
+        recurringSpender={viewerAccess.recurringSpender}
+        accessPending={accessState.action === "recover"}
         resource={{ kind: "stream", playbackId: liveStream.playbackId }}
+        onUnlocked={() => viewerAccess.refresh()}
       />
       {/* Funding is owned by whichever money surface needs it — the tip sheet,
           the purchase sheet, the gate. One top-up path per intent, never two. */}

@@ -7,10 +7,13 @@ import { supabaseAdmin } from "@/lib/db/client";
 import { asRecord } from "@/lib/input-normalizers";
 import { ensureJwtPlaybackPolicy } from "@/lib/livepeer/policy-sync";
 import type { ContentAccessPolicy, ResourceKind } from "@/lib/types";
+import { requirePrivyUser } from "@/lib/auth/server";
+import { readPlaybackAccessSnapshot } from "@/lib/access-repository";
+import { resolvePlaybackAccess } from "@/lib/access-resolver";
 
 type Context = { params: Promise<{ kind: string; resourceId: string }> };
 
-export async function GET(_req: Request, ctx: Context) {
+export async function GET(req: Request, ctx: Context) {
   const identity = await resourceIdentity(ctx);
   if (!identity.ok) return identity.response;
   const db = supabaseAdmin();
@@ -24,7 +27,8 @@ export async function GET(_req: Request, ctx: Context) {
   if (result.error) return NextResponse.json({ ok: false, error: "content_policy_unavailable" }, { status: 503 });
   const row = Array.isArray(result.data) ? result.data[0] : result.data;
   if (!row) return NextResponse.json({ ok: false, error: "content_policy_unavailable" }, { status: 503 });
-  return NextResponse.json({ ok: true, policy: publicPolicy(row) }, { headers: { "cache-control": "no-store" } });
+  const access = await viewerAccessSummary(req, db, identity.kind, identity.resourceId, resource.creator_id);
+  return NextResponse.json({ ok: true, policy: publicPolicy(row), access }, { headers: { "cache-control": "no-store" } });
 }
 
 export async function PATCH(req: Request, ctx: Context) {
@@ -124,6 +128,50 @@ async function loadResource(
     .eq("playback_id", resourceId)
     .maybeSingle();
   return result.data as { creator_id: string; livepeer_id?: string | null } | null;
+}
+
+async function viewerAccessSummary(
+  req: Request,
+  db: NonNullable<ReturnType<typeof supabaseAdmin>>,
+  kind: ResourceKind,
+  resourceId: string,
+  creatorId: string,
+) {
+  let viewer: Awaited<ReturnType<typeof requirePrivyUser>> | null = null;
+  if (req.headers.has("authorization")) {
+    try { viewer = await requirePrivyUser(req); } catch { return { allowed: false, reason: "access_denied" }; }
+  }
+  const wallet = viewer?.embeddedWalletAddress ?? null;
+  const snapshot = await readPlaybackAccessSnapshot({
+    creatorId, resourceKind: kind, resourceId, embeddedWalletAddress: wallet, db,
+  });
+  const decision = resolvePlaybackAccess({
+    viewerWallet: wallet,
+    resource: { creatorId, resourceKind: kind, resourceId },
+    policy: snapshot.policy,
+    channelGrants: snapshot.channelGrants,
+    contentEntitlements: snapshot.contentEntitlements,
+    dataAvailable: snapshot.dataAvailable,
+  });
+  const currentGrant = snapshot.channelGrants.find((grant) => grant.status === "active" || grant.status === "grace");
+  if (!decision.allowed && wallet) {
+    const pending = await db.from("payment_intents").select("id")
+      .eq("payer", wallet).eq("subject_kind", "content_offer")
+      .eq("subject_resource_kind", kind).eq("subject_resource_id", resourceId)
+      .in("provisioning_state", ["payment_confirmed", "grant_pending"]).limit(1);
+    if (!pending.error && pending.data?.length) return { allowed: false, reason: "payment_confirmed" };
+  }
+  const reason = decision.reason === "creator_owner" ? "creator"
+    : decision.reason === "public_resource" ? "public"
+    : decision.reason === "content_entitlement" ? "content_entitlement"
+    : decision.reason === "active_channel_grant" ? "channel_grant"
+    : decision.reason === "access_data_unavailable" || decision.reason === "access_policy_unavailable" ? "access_unavailable"
+    : "access_denied";
+  return {
+    allowed: decision.allowed,
+    reason,
+    ...(currentGrant ? { grantStatus: currentGrant.status, expiresAt: currentGrant.expiresAt, cancellationRequestedAt: currentGrant.cancelledAt ?? null } : {}),
+  };
 }
 
 function publicPolicy(value: unknown) {

@@ -39,6 +39,9 @@ export interface SettlementRequestArgs {
   payer: string;
   recipient: string;
   amountUsd: number;
+  /** Accepted channel plan identity; retained locally so recovery cannot switch offers. */
+  planId?: string;
+  offerRevision?: number;
   resource?: { kind: "stream" | "video"; playbackId: string; viewMode?: string };
   product?: { id: string; name?: string; imageColor?: string };
   checkoutSessionId?: string;
