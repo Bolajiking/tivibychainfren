@@ -13,6 +13,7 @@ next-env.d.ts
 /TVINBIOO_extracted
 .gstack/
 .worktrees/
+/supabase/.temp/
 tsconfig.tsbuildinfo
 *.png
 *.crt

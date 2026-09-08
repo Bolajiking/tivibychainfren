@@ -1,0 +1,4 @@
+-- History-only placeholder for migration 20260615000336, which already exists in the
+-- production Supabase migration ledger. Its original SQL was applied before
+-- this repository adopted the numbered migration series; keep this file as a
+-- no-op so the CLI preserves that live history rather than rewriting it.
