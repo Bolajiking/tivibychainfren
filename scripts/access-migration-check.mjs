@@ -873,6 +873,18 @@ INSERT INTO channel_access_plans (
   'one_time', 'permanent', 1000000,
   '0x00000000000000000000000000000000000000a1', now()
 );
+DO $inherited_video_assertions$
+DECLARE v_result jsonb;
+BEGIN
+  v_result := create_video_with_policy(
+    '{"playback_id":"inherited-created-vod","creator_id":"0x00000000000000000000000000000000000000a1","asset_name":"Inherited create","title":"Inherited create","view_mode":"free","amount":0,"views":0,"duration_sec":0,"thumb_color":"#111111","thumbnail_url":null,"paid_users":[],"disabled":false,"status":"processing"}'::jsonb,
+    false,null,null,null
+  );
+  IF v_result->>'view_mode' <> 'monthly' OR (v_result->>'amount')::numeric <> 0
+    OR (SELECT view_mode::text FROM videos WHERE playback_id='inherited-created-vod') <> 'monthly'
+  THEN RAISE EXCEPTION 'video creation returned stale pre-trigger access fields'; END IF;
+END
+$inherited_video_assertions$;
 INSERT INTO channel_access_grants (
   creator_id, member_address, source_plan_id, source_plan_revision,
   source_payment_id, grant_kind, starts_at, status

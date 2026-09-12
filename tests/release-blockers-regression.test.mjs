@@ -57,6 +57,12 @@ test("media metadata and access policy changes use atomic database functions", a
   assert.match(migration, /create or replace function create_video_with_policy/i);
   assert.doesNotMatch(followup, /view_mode=case when p_patch\?'view_mode'/i);
   assert.doesNotMatch(followup, /amount=case when p_patch\?'amount'/i);
+  const createFn = followup.match(/create or replace function create_video_with_policy[\s\S]*?\$\$;/i)?.[0] ?? "";
+  assert.match(
+    createFn,
+    /select persisted\.\* into strict v from videos persisted[\s\S]*playback_id=v\.playback_id/i,
+    "video creation must return the row after policy-inheritance triggers finish",
+  );
 });
 
 test("digital delivery is authorized from the immutable purchase-time entitlement", async () => {

@@ -85,6 +85,11 @@ begin
     perform publish_content_access_policy(v.creator_id,'vod',v.playback_id,p_policy,
       p_amount_usdc_units,p_includes_replay);
   end if;
+  -- AFTER INSERT policy initialization can inherit a paid channel default.
+  -- Return the persisted row after that trigger has finished, not its stale
+  -- INSERT RETURNING snapshot.
+  select persisted.* into strict v from videos persisted
+  where persisted.playback_id=v.playback_id and persisted.creator_id=v.creator_id;
   return to_jsonb(v);
 end;
 $$;
