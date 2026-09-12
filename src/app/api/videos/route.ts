@@ -5,7 +5,7 @@ import { rowToVideo } from "@/lib/db/map";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { parseVideoDraftInput, videoDraftToRow, newVideoPlaybackId } from "@/lib/creator-videos";
 import { asRecord } from "@/lib/input-normalizers";
-import { publishCreatorContentPolicy } from "@/lib/content-policy-server";
+import { prepareCreatorContentPolicy } from "@/lib/content-policy-server";
 
 /**
  * Create a VOD draft row owned by the authenticated creator. The row is created
@@ -45,25 +45,31 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, video: rowToVideo({ ...row, published_at: new Date().toISOString() }) });
   }
 
-  const { data, error } = await db.from("videos").insert(row).select("*").single();
+  const hasContentPolicy = record.contentPolicy !== undefined;
+  const preparedPolicy = hasContentPolicy
+    ? await prepareCreatorContentPolicy(db, {
+      creatorId: owner.walletAddress,
+      resourceKind: "vod",
+      resourceId: playbackId,
+      policyInput: record.contentPolicy,
+    })
+    : null;
+  if (preparedPolicy && !preparedPolicy.ok) return bad(preparedPolicy.error);
+
+  const { data, error } = await db.rpc("create_video_with_policy", {
+    p_row: row,
+    p_has_policy: preparedPolicy?.ok ?? false,
+    p_policy: preparedPolicy?.ok ? preparedPolicy.policy.policy : null,
+    p_amount_usdc_units: preparedPolicy?.ok ? preparedPolicy.policy.amountUsdcUnits?.toString() ?? null : null,
+    p_includes_replay: preparedPolicy?.ok ? preparedPolicy.policy.includesReplay : null,
+  });
   if (error) {
     // Surface the real cause server-side (FK to creators, enum, constraint, etc.).
     console.error("[api/videos] draft insert failed:", { code: error.code, message: error.message, details: error.details, creatorId: row.creator_id });
     return NextResponse.json({ ok: false, error: classifyInsertError(error.code) }, { status: 500 });
   }
 
-  if (record.contentPolicy !== undefined) {
-    const policyResult = await publishCreatorContentPolicy(db, {
-      creatorId: owner.walletAddress,
-      resourceKind: "vod",
-      resourceId: playbackId,
-      policyInput: record.contentPolicy,
-    });
-    if (!policyResult.ok) return bad(policyResult.error);
-  }
-  const final = record.contentPolicy === undefined
-    ? data
-    : (await db.from("videos").select("*").eq("playback_id", playbackId).single()).data;
+  const final = data;
   if (!final) return NextResponse.json({ ok: false, error: "video_write_failed" }, { status: 500 });
   return NextResponse.json({ ok: true, video: rowToVideo(final) });
 }

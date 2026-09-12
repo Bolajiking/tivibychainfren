@@ -38,6 +38,12 @@ export function PaymentRecoveryBridge() {
         );
         const classification = classifyCommercePaymentResult(result);
         if (classification.kind === "retryable" || cancelled) return;
+        if (classification.kind === "rejected") {
+          clearPendingPayment(pending.txHash);
+          clearPendingPaymentAction(pending.paymentIntentId);
+          toast.error("The saved transaction was not a valid payment and will not be retried.");
+          return;
+        }
         completeTerminalPaymentProjection({
           settlement: pending,
           result,

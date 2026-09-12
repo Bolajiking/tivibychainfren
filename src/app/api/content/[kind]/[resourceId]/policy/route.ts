@@ -1,15 +1,15 @@
 import { NextResponse } from "next/server";
-import { matchesAny } from "@/lib/access";
+import { hasProtectedPlaybackAccess, matchesAny, type PlaybackSubscription } from "@/lib/access";
 import { authError, resolveOwner } from "@/lib/auth/owner";
 import { contentPolicyRpcInput, inheritedContentPolicy, parseContentPolicyInput } from "@/lib/content-policies";
 import { MOCK_MODE } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
 import { asRecord } from "@/lib/input-normalizers";
 import { ensureJwtPlaybackPolicy } from "@/lib/livepeer/policy-sync";
-import type { ContentAccessPolicy, ResourceKind } from "@/lib/types";
+import type { ContentAccessPolicy, ResourceKind, Stream, Video } from "@/lib/types";
 import { requirePrivyUser } from "@/lib/auth/server";
-import { readPlaybackAccessSnapshot } from "@/lib/access-repository";
-import { resolvePlaybackAccess } from "@/lib/access-resolver";
+import { readAccessFeaturePhase, readPlaybackAccessSnapshot } from "@/lib/access-repository";
+import { choosePlaybackDecision, resolvePlaybackAccess } from "@/lib/access-resolver";
 
 type Context = { params: Promise<{ kind: string; resourceId: string }> };
 
@@ -27,7 +27,7 @@ export async function GET(req: Request, ctx: Context) {
   if (result.error) return NextResponse.json({ ok: false, error: "content_policy_unavailable" }, { status: 503 });
   const row = Array.isArray(result.data) ? result.data[0] : result.data;
   if (!row) return NextResponse.json({ ok: false, error: "content_policy_unavailable" }, { status: 503 });
-  const access = await viewerAccessSummary(req, db, identity.kind, identity.resourceId, resource.creator_id);
+  const access = await viewerAccessSummary(req, db, identity.kind, identity.resourceId, resource);
   return NextResponse.json({ ok: true, policy: publicPolicy(row), access }, { headers: { "cache-control": "no-store" } });
 }
 
@@ -124,54 +124,101 @@ async function loadResource(
 ) {
   const table = kind === "livestream" ? "streams" : "videos";
   const result = await db.from(table)
-    .select("creator_id,livepeer_id")
+    .select("creator_id,livepeer_id,view_mode,paid_users")
     .eq("playback_id", resourceId)
     .maybeSingle();
-  return result.data as { creator_id: string; livepeer_id?: string | null } | null;
+  return result.data as LegacyResource | null;
 }
+
+type LegacyResource = {
+  creator_id: string;
+  livepeer_id?: string | null;
+  view_mode: Stream["viewMode"] | Video["viewMode"];
+  paid_users: string[] | null;
+};
 
 async function viewerAccessSummary(
   req: Request,
   db: NonNullable<ReturnType<typeof supabaseAdmin>>,
   kind: ResourceKind,
   resourceId: string,
-  creatorId: string,
+  resource: LegacyResource,
 ) {
+  const featureState = await readAccessFeaturePhase(db);
+  if (!featureState.available) return { allowed: false, reason: "access_unavailable" };
   let viewer: Awaited<ReturnType<typeof requirePrivyUser>> | null = null;
   if (req.headers.has("authorization")) {
-    try { viewer = await requirePrivyUser(req); } catch { return { allowed: false, reason: "access_denied" }; }
+    try { viewer = await requirePrivyUser(req); } catch {
+      if (featureState.phase !== "compare") return { allowed: false, reason: "access_denied" };
+    }
   }
   const wallet = viewer?.embeddedWalletAddress ?? null;
   const snapshot = await readPlaybackAccessSnapshot({
-    creatorId, resourceKind: kind, resourceId, embeddedWalletAddress: wallet, db,
+    creatorId: resource.creator_id, resourceKind: kind, resourceId, embeddedWalletAddress: wallet, db,
   });
-  const decision = resolvePlaybackAccess({
+  const newDecision = resolvePlaybackAccess({
     viewerWallet: wallet,
-    resource: { creatorId, resourceKind: kind, resourceId },
+    resource: { creatorId: resource.creator_id, resourceKind: kind, resourceId },
     policy: snapshot.policy,
     channelGrants: snapshot.channelGrants,
     contentEntitlements: snapshot.contentEntitlements,
     dataAvailable: snapshot.dataAvailable,
   });
+  const subscriptions = wallet ? await findSubscriptions(db, resource.creator_id, wallet) : [];
+  const legacyAllowed = hasProtectedPlaybackAccess({
+    resource: {
+      creatorId: resource.creator_id,
+      playbackId: resourceId,
+      viewMode: resource.view_mode,
+      paidUsers: Array.isArray(resource.paid_users) ? resource.paid_users : [],
+    },
+    wallets: wallet ? [wallet] : [],
+    subscriptions,
+  });
+  const allowed = choosePlaybackDecision({ phase: featureState.phase, legacyAllowed, newDecision });
   const currentGrant = snapshot.channelGrants.find((grant) => grant.status === "active" || grant.status === "grace");
-  if (!decision.allowed && wallet) {
+  if (!allowed && wallet) {
     const pending = await db.from("payment_intents").select("id")
       .eq("payer", wallet).eq("subject_kind", "content_offer")
       .eq("subject_resource_kind", kind).eq("subject_resource_id", resourceId)
       .in("provisioning_state", ["payment_confirmed", "grant_pending"]).limit(1);
     if (!pending.error && pending.data?.length) return { allowed: false, reason: "payment_confirmed" };
   }
-  const reason = decision.reason === "creator_owner" ? "creator"
-    : decision.reason === "public_resource" ? "public"
-    : decision.reason === "content_entitlement" ? "content_entitlement"
-    : decision.reason === "active_channel_grant" ? "channel_grant"
-    : decision.reason === "access_data_unavailable" || decision.reason === "access_policy_unavailable" ? "access_unavailable"
-    : "access_denied";
+  const reason = featureState.phase === "compare" && allowed !== newDecision.allowed
+    ? allowed ? legacyAccessReason(resource, wallet) : "access_denied"
+    : newDecision.reason === "creator_owner" ? "creator"
+      : newDecision.reason === "public_resource" ? "public"
+      : newDecision.reason === "content_entitlement" ? "content_entitlement"
+      : newDecision.reason === "active_channel_grant" ? "channel_grant"
+      : newDecision.reason === "access_data_unavailable" || newDecision.reason === "access_policy_unavailable" ? "access_unavailable"
+      : "access_denied";
   return {
-    allowed: decision.allowed,
+    allowed,
     reason,
     ...(currentGrant ? { grantStatus: currentGrant.status, expiresAt: currentGrant.expiresAt, cancellationRequestedAt: currentGrant.cancelledAt ?? null } : {}),
   };
+}
+
+async function findSubscriptions(
+  db: NonNullable<ReturnType<typeof supabaseAdmin>>,
+  creatorId: string,
+  wallet: string,
+): Promise<PlaybackSubscription[]> {
+  const result = await db.from("subscriptions")
+    .select("subscriber_address,expires_at")
+    .eq("creator_id", creatorId.toLowerCase())
+    .eq("view_mode", "monthly")
+    .eq("subscriber_address", wallet.toLowerCase());
+  return (result.data ?? []).map((row) => ({
+    subscriberAddress: String(row.subscriber_address),
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
+  }));
+}
+
+function legacyAccessReason(resource: LegacyResource, wallet: string | null) {
+  if (wallet && matchesAny([wallet], resource.creator_id)) return "creator";
+  if (resource.view_mode === "free") return "public";
+  return "channel_grant";
 }
 
 function publicPolicy(value: unknown) {

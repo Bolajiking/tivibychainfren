@@ -27,6 +27,7 @@ export type PendingTransfer = {
 export type CommercePaymentClassification =
   | { kind: "settled" }
   | { kind: "paid_terminal"; outcome: Exclude<CommerceSettlementOutcome, "settled"> }
+  | { kind: "rejected"; error: string }
   | { kind: "retryable"; error: string };
 
 export function paymentRecoveryAction(pending: PendingSettlement | null): "settle_only" | "send_then_settle" {
@@ -235,6 +236,7 @@ function isMoneyMoment(value: unknown): value is PendingSettlement["moment"] {
 export function classifyCommercePaymentResult(result: SettlementResponse): CommercePaymentClassification {
   if (result.ok) return { kind: "settled" };
   if (result.outcome) return { kind: "paid_terminal", outcome: result.outcome };
+  if (result.error === "tx_unverified") return { kind: "rejected", error: result.error };
   return { kind: "retryable", error: result.error };
 }
 

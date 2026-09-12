@@ -55,6 +55,7 @@ for (const table of [
   "channel_access_plans", "channel_access_grants", "content_access_policies", "content_entitlements",
   "access_migration_quarantine", "access_feature_state", "recurring_payment_agreements",
   "recurring_renewal_attempts", "product_private_resources",
+  "commerce_entitlement_quarantine",
 ]) {
   if (!schema.paths?.[`/${table}`]) fail(`production schema is missing table ${table}`);
 }
@@ -72,10 +73,12 @@ for (const procedure of [
   "reserve_recurring_agreement", "begin_recurring_renewal_attempt", "mark_recurring_charge_submitted",
   "settle_recurring_renewal", "disable_recurring_agreement", "confirm_recurring_revocation",
   "recurring_access_integrity_version", "write_creator_product_with_resource", "store_scope_integrity_version",
+  "mark_recurring_charge_started", "write_stream_with_policy", "write_video_with_policy",
+  "create_video_with_policy", "release_blocker_integrity_version",
 ]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
-ok("production payment, access, recurring, and Store procedures through migration 0034");
+ok("production payment, access, recurring, and Store procedures through migration 0036");
 const intentSchema = schema.definitions?.payment_intents ?? schema.components?.schemas?.payment_intents;
 const intentSchemaText = JSON.stringify(intentSchema ?? {});
 if (!intentSchemaText.includes("client_operation_id") || !intentSchemaText.includes("superseded_at")) {
@@ -92,11 +95,12 @@ for (const [procedure, expected] of [
   ["access_settlement_integrity_version", 32],
   ["recurring_access_integrity_version", 33],
   ["store_scope_integrity_version", 34],
+  ["release_blocker_integrity_version", 36],
 ]) {
   const actual = await supabaseRpc(procedure, {});
   if (actual !== expected) fail(`${procedure} is ${String(actual)}, expected ${expected}`);
 }
-ok("unified access integrity markers through migration 0034");
+ok("unified access integrity markers through migration 0036");
 const commerceReservationRpc = JSON.stringify(schema.paths?.["/rpc/reserve_commerce_payment_intent"] ?? {});
 if (!commerceReservationRpc.includes("p_offer_revision") || !commerceReservationRpc.includes("p_amount_usdc_units")) {
   fail("production payment operation subject binding from migration 0029 is missing");
@@ -209,7 +213,6 @@ async function loadLocalEnv() {
         if (!match || process.env[match[1]]) continue;
         process.env[match[1]] = match[2].replace(/^["']|["']$/g, "");
       }
-      return;
     } catch { /* try the next repo/worktree location */ }
   }
 }

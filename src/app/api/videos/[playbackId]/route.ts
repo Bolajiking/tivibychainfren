@@ -17,7 +17,7 @@ import {
   normalizePositiveMoneyOrZero,
   trimBounded,
 } from "@/lib/input-normalizers";
-import { publishCreatorContentPolicy } from "@/lib/content-policy-server";
+import { prepareCreatorContentPolicy } from "@/lib/content-policy-server";
 
 const STATUSES = new Set(["ready", "processing", "not_found"]);
 
@@ -89,6 +89,15 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
   }
 
   const providerId = typeof current.data.livepeer_id === "string" ? current.data.livepeer_id : "";
+  const preparedPolicy = hasContentPolicy
+    ? await prepareCreatorContentPolicy(db, {
+      creatorId: current.data.creator_id,
+      resourceKind: "vod",
+      resourceId: playbackId,
+      policyInput: record.contentPolicy,
+    })
+    : null;
+  if (preparedPolicy && !preparedPolicy.ok) return bad(preparedPolicy.error);
   if ((hasContentPolicy && providerId) || (patch.view_mode && requiresJwtPolicyUpgrade(current.data.view_mode, patch.view_mode, providerId))) {
     try {
       await ensureJwtPlaybackPolicy({ kind: "asset", providerId });
@@ -98,7 +107,18 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
   }
 
   let data: VideoRow | null = null;
-  if (Object.keys(patch).length > 0) {
+  if (preparedPolicy?.ok) {
+    const written = await db.rpc("write_video_with_policy", {
+      p_creator_id: current.data.creator_id,
+      p_playback_id: playbackId,
+      p_patch: patch,
+      p_policy: preparedPolicy.policy.policy,
+      p_amount_usdc_units: preparedPolicy.policy.amountUsdcUnits?.toString() ?? null,
+      p_includes_replay: preparedPolicy.policy.includesReplay,
+    });
+    if (written.error) return NextResponse.json({ ok: false, error: "video_update_failed" }, { status: 500 });
+    data = written.data as VideoRow;
+  } else if (Object.keys(patch).length > 0) {
     const updated = await db
       .from("videos")
       .update(patch)
@@ -110,16 +130,6 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ playbackId: s
     data = updated.data;
   }
 
-  if (hasContentPolicy) {
-    const policyResult = await publishCreatorContentPolicy(db, {
-      creatorId: current.data.creator_id,
-      resourceKind: "vod",
-      resourceId: playbackId,
-      policyInput: record.contentPolicy,
-    });
-    if (!policyResult.ok) return bad(policyResult.error);
-    data = (await db.from("videos").select("*").eq("playback_id", playbackId).single()).data;
-  }
   if (!data) return NextResponse.json({ ok: false, error: "video_update_failed" }, { status: 500 });
   return NextResponse.json({ ok: true, video: rowToVideo(data) });
 }

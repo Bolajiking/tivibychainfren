@@ -96,7 +96,11 @@ test("policy API derives ownership server-side and exposes only the narrow polic
   assert.match(source, /replace_content_canonical_replay/);
   assert.match(source, /matchesAny\(owner\.walletAddresses/);
   assert.doesNotMatch(source, /creatorId:\s*record|creator_id:\s*record/);
-  assert.doesNotMatch(source, /payout|paid_users|buyer_address/);
+  // Compare mode reads the legacy paid-user mirror server-side, but the public
+  // policy projection must never serialize it or any buyer/payout identity.
+  assert.match(source, /paid_users/);
+  const projection = source.match(/function publicPolicy[\s\S]*?\n}/)?.[0] ?? "";
+  assert.doesNotMatch(projection, /payout|paid_users|buyer_address/);
 });
 
 test("creator forms show inherited default first and only reveal applicable price and replay controls", async () => {

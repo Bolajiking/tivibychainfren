@@ -24,6 +24,12 @@ const migration = await readFile(new URL("../supabase/migrations/0033_recurring_
 for (const marker of ["recurring_payment_agreements", "recurring_renewal_attempts", "claim_due_recurring_agreements", "recurring_access_integrity_version", "interval '13 months'", "for update skip locked"]) {
   if (!migration.toLowerCase().includes(marker.toLowerCase())) failures.push(`migration marker missing: ${marker}`);
 }
+const blockerMigration = await readFile(new URL("../supabase/migrations/0035_release_blockers.sql", import.meta.url), "utf8");
+for (const marker of ["mark_recurring_charge_started", "state='charging'", "manual_reconcile", "release_blocker_integrity_version"]) {
+  if (!blockerMigration.toLowerCase().includes(marker.toLowerCase())) failures.push(`migration marker missing: ${marker}`);
+}
+const followupMigration = await readFile(new URL("../supabase/migrations/0036_release_blocker_followups.sql", import.meta.url), "utf8");
+if (!followupMigration.includes("release_blocker_integrity_version")) failures.push("migration marker missing: 0036 release integrity");
 const releaseWorkflow = await readFile(new URL("../.github/workflows/access-integration.yml", import.meta.url), "utf8");
 if (!releaseWorkflow.includes("test:access-e2e:required")) failures.push("access-integration.yml does not require the unified access E2E story");
 
@@ -31,6 +37,7 @@ if (failures.length) fail(failures);
 for (const [procedure, expected] of [
   ["recurring_access_integrity_version", 33],
   ["store_scope_integrity_version", 34],
+  ["release_blocker_integrity_version", 36],
 ]) {
   const actual = await supabaseRpc(procedure);
   if (actual !== expected) fail([`${procedure} is ${String(actual)}, expected ${expected}`]);
@@ -102,7 +109,6 @@ async function loadLocalEnv() {
         if (!match || process.env[match[1]]) continue;
         process.env[match[1]] = match[2].replace(/^["']|["']$/g, "");
       }
-      return;
     } catch { /* try the next repo/worktree location */ }
   }
 }

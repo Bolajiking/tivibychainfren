@@ -2,7 +2,7 @@
 /**
  * Unified-access migration verifier.
  *
- * Disposable mode applies every application migration through 0034 twice in a
+ * Disposable mode applies every application migration through 0036 twice in a
  * rollback-only transaction and verifies representative legacy backfills.
  * Live mode is read-only and checks invariants against an already migrated DB.
  */
@@ -11,12 +11,12 @@ import { spawnSync } from "node:child_process";
 
 const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
 const files = (await readdir(migrationsDir))
-  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0034_store_scope_cleanup.sql")
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0036_release_blocker_followups.sql")
   .filter((name) => name !== "0009_channel_art_bucket.sql")
   .sort();
 
-if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql") || !files.includes("0034_store_scope_cleanup.sql")) {
-  throw new Error("access migrations through 0034 are missing");
+if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql") || !files.includes("0034_store_scope_cleanup.sql") || !files.includes("0035_release_blockers.sql") || !files.includes("0036_release_blocker_followups.sql")) {
+  throw new Error("access migrations through 0036 are missing");
 }
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL || process.env.ACCESS_DATABASE_URL;
@@ -316,11 +316,13 @@ BEGIN
       'access_settlement_integrity_version', 'reserve_recurring_agreement',
       'activate_recurring_agreement', 'claim_due_recurring_agreements',
       'begin_recurring_renewal_attempt', 'mark_recurring_charge_submitted',
+      'mark_recurring_charge_started', 'write_stream_with_policy',
+      'write_video_with_policy', 'create_video_with_policy',
       'settle_recurring_renewal', 'fail_recurring_renewal',
       'disable_recurring_agreement', 'confirm_recurring_revocation',
       'claim_pending_recurring_revocations', 'request_channel_plan_transition',
       'get_channel_viewer_access', 'retire_recurring_plan_revision',
-      'recurring_access_integrity_version'
+      'recurring_access_integrity_version', 'release_blocker_integrity_version'
     ])
     AND (acl.grantee = 0 OR pg_get_userbyid(acl.grantee) in ('anon', 'authenticated'))
     AND acl.privilege_type = 'EXECUTE';
@@ -555,6 +557,9 @@ BEGIN
   IF recurring_access_integrity_version() <> 33 THEN
     RAISE EXCEPTION 'recurring access integrity version mismatch';
   END IF;
+  IF release_blocker_integrity_version() <> 36 THEN
+    RAISE EXCEPTION 'release blocker integrity version mismatch';
+  END IF;
 
   -- Resource creator quarantine parity: every resource excluded because its
   -- creator is malformed or absent has the exact review record it requires.
@@ -676,12 +681,14 @@ $access_invariants$;
 
 let sql;
 if (disposable) {
-  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql"].includes(name));
+  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql", "0035_release_blockers.sql", "0036_release_blocker_followups.sql"].includes(name));
   const migrations = await Promise.all(before.map((name) => readFile(new URL(name, migrationsDir), "utf8")));
   const accessMigration = await readFile(new URL("0031_access_domains.sql", migrationsDir), "utf8");
   const settlementMigration = await readFile(new URL("0032_access_settlement.sql", migrationsDir), "utf8");
   const recurringMigration = await readFile(new URL("0033_recurring_access.sql", migrationsDir), "utf8");
   const storeMigration = await readFile(new URL("0034_store_scope_cleanup.sql", migrationsDir), "utf8");
+  const blockerMigration = await readFile(new URL("0035_release_blockers.sql", migrationsDir), "utf8");
+  const followupMigration = await readFile(new URL("0036_release_blocker_followups.sql", migrationsDir), "utf8");
   sql = String.raw`
 BEGIN;
 DO $roles$ BEGIN
@@ -730,20 +737,97 @@ INSERT INTO products(id,playback_id,creator_id,name,price,product_type,fulfillme
   ('store-legacy-membership','access-public-live','0x00000000000000000000000000000000000000a1','Legacy membership',5,'digital','membership',null,true,false,'active'),
   ('store-legacy-live','access-public-live','0x00000000000000000000000000000000000000a1','Legacy live',5,'digital','live',null,false,false,'active'),
   ('store-legacy-merch','access-public-live','0x00000000000000000000000000000000000000a1','Legacy shirt',5,'merch','physical',5,true,true,'active'),
-  ('store-valid-digital','access-public-live','0x00000000000000000000000000000000000000a1','Valid guide',5,'digital','digital',null,false,false,'active');
+  ('store-valid-digital','access-public-live','0x00000000000000000000000000000000000000a1','Valid guide',5,'digital','digital',null,false,false,'active'),
+  ('store-archived-digital','access-public-live','0x00000000000000000000000000000000000000a1','Archived guide',5,'digital','digital',null,false,false,'archived');
 INSERT INTO product_private_resources(product_id,resource_kind,resource_reference) VALUES
   ('store-legacy-live','live','access-ticket-live'),
-  ('store-valid-digital','external','https://downloads.example/guide.pdf');
+  ('store-valid-digital','external','https://downloads.example/guide.pdf'),
+  ('store-archived-digital','external','https://downloads.example/archive.pdf');
 INSERT INTO featured_products(playback_id,product_id,creator_id) VALUES
   ('access-public-live','store-legacy-live','0x00000000000000000000000000000000000000a1');
 INSERT INTO orders(product_id,buyer_address,seller_address,amount,tx_hash,status,product_snapshot) VALUES
   ('store-legacy-live','0x00000000000000000000000000000000000000f1','0x00000000000000000000000000000000000000a1',5,'store-history-tx','completed','{"name":"Legacy live"}'),
-  ('store-valid-digital','0x00000000000000000000000000000000000000f2','0x00000000000000000000000000000000000000a1',5,'store-digital-tx','completed','{"name":"Valid guide"}');
+  ('store-valid-digital','0x00000000000000000000000000000000000000f2','0x00000000000000000000000000000000000000a1',5,'store-digital-tx','completed','{"name":"Valid guide"}'),
+  ('store-archived-digital','0x00000000000000000000000000000000000000f3','0x00000000000000000000000000000000000000a1',5,'store-archived-tx','completed','{"name":"Archived guide"}');
 ${storeMigration}
 ${storeMigration}
+${blockerMigration}
+${blockerMigration}
+${followupMigration}
+${followupMigration}
+-- The fixture predates immutable commerce entitlements. Resolve it exactly as
+-- an operator would after checking the known purchase-time setup.
+INSERT INTO commerce_entitlements(order_id,product_id,buyer_address,fulfillment_kind)
+SELECT id,product_id,lower(buyer_address),'digital' FROM orders
+WHERE tx_hash='store-digital-tx' ON CONFLICT(order_id) DO NOTHING;
+UPDATE commerce_entitlement_quarantine SET resolved_at=now(),resolution_note='verified test fixture'
+WHERE order_id IN (SELECT id FROM orders WHERE tx_hash IN ('store-digital-tx','store-history-tx'));
 DO $store_fixture_assertions$
+DECLARE v_creator_price bigint;
 BEGIN
+  BEGIN
+    PERFORM release_blocker_integrity_version();
+    RAISE EXCEPTION 'archived digital quarantine was not release-blocking';
+  EXCEPTION WHEN others THEN
+    IF sqlerrm <> 'unresolved commerce entitlement quarantine' THEN RAISE; END IF;
+  END;
+  UPDATE commerce_entitlement_quarantine SET resolved_at=now(),resolution_note='verified archived digital fixture'
+  WHERE order_id=(SELECT id FROM orders WHERE tx_hash='store-archived-tx');
   IF store_scope_integrity_version() <> 34 THEN RAISE EXCEPTION 'Store scope integrity version mismatch'; END IF;
+  IF release_blocker_integrity_version() <> 36 THEN RAISE EXCEPTION 'Release blocker integrity version mismatch'; END IF;
+  SELECT subscription_price_usdc_units INTO v_creator_price FROM creators
+  WHERE creator_id='0x00000000000000000000000000000000000000a1';
+  PERFORM write_stream_with_policy(
+    '0x00000000000000000000000000000000000000a1','access-public-live',
+    '{"title":"Atomic live","view_mode":"monthly","amount":99}'::jsonb,'public',null,false
+  );
+  PERFORM write_video_with_policy(
+    '0x00000000000000000000000000000000000000a1','access-ticket-vod',
+    '{"title":"Atomic VOD","view_mode":"monthly","amount":99}'::jsonb,'one_time_only',3000000,null
+  );
+  PERFORM create_video_with_policy(
+    '{"playback_id":"atomic-created-vod","creator_id":"0x00000000000000000000000000000000000000a1","asset_name":"Atomic create","title":"Atomic create","view_mode":"free","amount":0,"views":0,"duration_sec":0,"thumb_color":"#111111","thumbnail_url":null,"paid_users":[],"disabled":false,"status":"processing"}'::jsonb,
+    true,'public',null,null
+  );
+  INSERT INTO videos(playback_id,creator_id,title,view_mode,amount,one_time_price_usdc_units)
+  VALUES
+    ('shared-replay-old','0x00000000000000000000000000000000000000a1','Shared old','free',0,7000000),
+    ('shared-replay-new','0x00000000000000000000000000000000000000a1','Shared new','free',0,7000000);
+  INSERT INTO streams(playback_id,creator_id,title,view_mode,amount,one_time_price_usdc_units,record)
+  VALUES
+    ('shared-live-a','0x00000000000000000000000000000000000000a1','Shared A','one-time',1,1000000,true),
+    ('shared-live-b','0x00000000000000000000000000000000000000a1','Shared B','one-time',1,1000000,true);
+  PERFORM publish_content_access_policy('0x00000000000000000000000000000000000000a1','livestream','shared-live-a','one_time_only',1000000,true);
+  PERFORM publish_content_access_policy('0x00000000000000000000000000000000000000a1','livestream','shared-live-b','one_time_only',1000000,true);
+  PERFORM replace_content_canonical_replay('0x00000000000000000000000000000000000000a1','shared-live-a','shared-replay-old');
+  PERFORM replace_content_canonical_replay('0x00000000000000000000000000000000000000a1','shared-live-b','shared-replay-old');
+  INSERT INTO content_entitlements(buyer_address,creator_id,resource_kind,resource_id,source_offer_revision,source_payment_id,livestream_event_id,settled_at)
+  SELECT '0x00000000000000000000000000000000000000f6',creator_id,resource_kind,resource_id,offer_revision,
+    'shared-ticket-'||right(resource_id,1),livestream_event_id,now()
+  FROM content_access_policies WHERE resource_id IN ('shared-live-a','shared-live-b') AND is_current;
+  PERFORM publish_content_access_policy('0x00000000000000000000000000000000000000a1','livestream','shared-live-b','one_time_only',2000000,true);
+  UPDATE videos SET paid_users=array['0x00000000000000000000000000000000000000f6'] WHERE playback_id='shared-replay-old';
+  PERFORM replace_content_canonical_replay('0x00000000000000000000000000000000000000a1','shared-live-a','shared-replay-new');
+  IF (SELECT title <> 'Atomic live' OR view_mode::text <> 'free' OR amount <> 0::numeric
+      FROM streams WHERE playback_id='access-public-live')
+    OR (SELECT title <> 'Atomic VOD' OR view_mode::text <> 'one-time' OR amount <> 3::numeric
+      FROM videos WHERE playback_id='access-ticket-vod')
+    OR NOT EXISTS (SELECT 1 FROM content_access_policies WHERE resource_kind='vod'
+      AND resource_id='atomic-created-vod' AND policy='public' AND is_current)
+    OR (SELECT subscription_price_usdc_units FROM creators
+      WHERE creator_id='0x00000000000000000000000000000000000000a1') <> v_creator_price
+  THEN RAISE EXCEPTION 'atomic media policy functions did not persist a consistent result'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM videos v, unnest(v.paid_users) buyer(wallet)
+      WHERE v.playback_id='shared-replay-old'
+        AND buyer.wallet='0x00000000000000000000000000000000000000f6')
+    OR NOT EXISTS (SELECT 1 FROM videos v, unnest(v.paid_users) buyer(wallet)
+      WHERE v.playback_id='shared-replay-new'
+        AND buyer.wallet='0x00000000000000000000000000000000000000f6')
+  THEN RAISE EXCEPTION 'shared canonical replay access was not preserved'; END IF;
+  -- Keep the shared-replay scenario isolated from the later legacy paid_users
+  -- parity invariant; its access evidence is the new entitlement model.
+  UPDATE videos SET paid_users='{}'::text[]
+  WHERE playback_id IN ('shared-replay-old','shared-replay-new');
   IF EXISTS (SELECT 1 FROM products WHERE product_type::text NOT IN ('physical','digital')
       OR fulfillment_kind::text NOT IN ('physical','digital') OR subs_only) THEN
     RAISE EXCEPTION 'Store scope cleanup left a forbidden public offer';
@@ -767,6 +851,13 @@ BEGIN
     RAISE EXCEPTION 'sold digital resource mutation was accepted';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM <> 'sold digital Store resources are immutable' THEN RAISE; END IF;
+  END;
+  BEGIN
+    UPDATE products SET product_type='physical',fulfillment_kind='physical',inventory=1
+      WHERE id='store-valid-digital';
+    RAISE EXCEPTION 'sold product fulfillment mutation was accepted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'sold products cannot change fulfillment kind' THEN RAISE; END IF;
   END;
 END
 $store_fixture_assertions$;
@@ -809,6 +900,12 @@ END
 $public_privilege_probe$;
 REVOKE SELECT ON channel_follows FROM PUBLIC;
 ${invariantSql}
+-- Simulate the required operator review before enabling new authorization
+-- reads; compare mode is intentionally allowed to retain these records.
+UPDATE access_migration_quarantine
+SET status='resolved',resolved_at=now(),resolution_note='verified disposable migration fixture'
+WHERE status='unresolved'
+  AND reason IN ('ambiguous_resource_policy','ambiguous_legacy_subscription');
 UPDATE access_feature_state SET phase = 'new_reads' WHERE feature_key = 'unified_access';
 ${invariantSql}
 UPDATE access_feature_state SET phase = 'legacy_rollback_closed' WHERE feature_key = 'unified_access';
@@ -1004,7 +1101,7 @@ BEGIN
     '0x00000000000000000000000000000000000000a1',
     'access-ticket-live', 'access-ticket-live-replay-v2'
   );
-  IF NOT EXISTS (SELECT 1 FROM videos WHERE playback_id = 'access-ticket-live-replay' AND disabled)
+  IF EXISTS (SELECT 1 FROM videos WHERE playback_id = 'access-ticket-live-replay' AND disabled)
     OR NOT EXISTS (SELECT 1 FROM videos
       WHERE playback_id = 'access-ticket-live-replay-v2' AND not disabled
         AND '0x00000000000000000000000000000000000000f4' = any(paid_users))

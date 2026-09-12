@@ -17,22 +17,20 @@ export async function GET(req: Request) {
   let pending = 0;
   let invalid = 0;
   for (const row of rows) {
-    let evidence;
-    try {
-      evidence = await verifyUsdcTransfer({
-        txHash: row.tx_hash,
-        expectedSender: row.payer,
-        expectedRecipient: row.recipient,
-        expectedAmountUnits: BigInt(row.amount_usdc_units),
-      });
-    } catch {
+    const evidence = await verifyUsdcTransfer({
+      txHash: row.tx_hash,
+      expectedSender: row.payer,
+      expectedRecipient: row.recipient,
+      expectedAmountUnits: BigInt(row.amount_usdc_units),
+    });
+    if (evidence.status === "unavailable") {
       pending += 1;
       await db.rpc("mark_access_payment_provision_failure", {
         p_payment_intent_id: row.id, p_error: "evidence_recheck_unavailable",
       });
       continue;
     }
-    if (!evidence || evidence.blockTimestamp < new Date(row.created_at)) {
+    if (evidence.status === "invalid" || evidence.blockTimestamp < new Date(row.created_at)) {
       invalid += 1;
       await db.rpc("reject_access_payment_evidence", { p_payment_intent_id: row.id, p_error: "evidence_recheck_failed" });
       continue;

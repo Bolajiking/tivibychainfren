@@ -12,8 +12,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ orderId:
     .eq("id", (await params).orderId).eq("buyer_address", viewer.embeddedWalletAddress).maybeSingle();
   if (order.error || !order.data) return bad("purchase_not_found", 404);
   if (order.data.status !== "completed") return bad("purchase_not_ready", 409);
-  const product = await db.from("products").select("fulfillment_kind").eq("id", order.data.product_id).maybeSingle();
-  if (product.error || product.data?.fulfillment_kind !== "digital") return bad("digital_resource_unavailable", 404);
+  // Authorize from the immutable purchase-time snapshot. The mutable product
+  // catalog must never upgrade an old physical order into digital access.
+  const entitlement = await db.from("commerce_entitlements").select("fulfillment_kind,revoked_at")
+    .eq("order_id", order.data.id)
+    .eq("product_id", order.data.product_id)
+    .eq("buyer_address", viewer.embeddedWalletAddress)
+    .maybeSingle();
+  if (entitlement.error || entitlement.data?.fulfillment_kind !== "digital" || entitlement.data.revoked_at) {
+    return bad("digital_resource_unavailable", 404);
+  }
   const resource = await db.from("product_private_resources").select("resource_kind,resource_reference")
     .eq("product_id", order.data.product_id).maybeSingle();
   if (resource.error || !resource.data) return bad("digital_resource_unavailable", 404);

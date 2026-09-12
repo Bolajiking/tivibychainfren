@@ -35,4 +35,18 @@ test("verified terminal commerce outcomes remain paid receipts", () => {
     kind: "retryable",
     error: "settle_unreachable",
   });
+  assert.deepEqual(recovery.classifyCommercePaymentResult({ ok: false, error: "tx_unverified" }), {
+    kind: "rejected",
+    error: "tx_unverified",
+  });
+});
+
+test("conclusively invalid evidence stops automatic settlement retries", async () => {
+  let attempts = 0;
+  const result = await recovery.retryPendingSettlement({}, async () => {
+    attempts += 1;
+    return { ok: false, error: "tx_unverified" };
+  }, async () => {}, 5);
+  assert.equal(attempts, 1);
+  assert.deepEqual(result, { ok: false, error: "tx_unverified" });
 });

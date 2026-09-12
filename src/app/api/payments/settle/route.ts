@@ -68,7 +68,10 @@ export async function POST(req: Request) {
   const verified = await verifyUsdcTransfer({
     txHash, expectedSender: payer, expectedRecipient: recipient, expectedAmountUnits: BigInt(units),
   });
-  if (!verified) return NextResponse.json({ ok: false, error: "tx_unverified" }, { status: 402 });
+  if (verified.status === "unavailable") {
+    return NextResponse.json({ ok: false, error: "tx_verification_unavailable" }, { status: 503 });
+  }
+  if (verified.status === "invalid") return NextResponse.json({ ok: false, error: "tx_unverified" }, { status: 402 });
   const createdAt = new Date(intent.created_at);
   const expiresAt = new Date(intent.expires_at);
   if (!Number.isFinite(createdAt.getTime()) || !Number.isFinite(expiresAt.getTime())) return bad("invalid_payment_intent", 500);

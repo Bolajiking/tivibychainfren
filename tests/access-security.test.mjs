@@ -136,13 +136,14 @@ test("live release preflights require every unified access integrity boundary", 
   for (const marker of [
     "channel_access_plans", "channel_access_grants", "content_access_policies", "content_entitlements",
     "recurring_payment_agreements", "recurring_renewal_attempts", "product_private_resources",
-    "access_settlement_integrity_version", "recurring_access_integrity_version", "store_scope_integrity_version",
+    "access_settlement_integrity_version", "recurring_access_integrity_version", "store_scope_integrity_version", "release_blocker_integrity_version",
   ]) assert.match(schema, new RegExp(marker, "i"));
-  for (const [marker, version] of [["access_settlement_integrity_version", 32], ["recurring_access_integrity_version", 33], ["store_scope_integrity_version", 34]]) {
+  for (const [marker, version] of [["access_settlement_integrity_version", 32], ["recurring_access_integrity_version", 33], ["store_scope_integrity_version", 34], ["release_blocker_integrity_version", 36]]) {
     assert.match(schema, new RegExp(`${marker}[\\s\\S]*${version}`, "i"));
     assert.match(payments, new RegExp(`${marker}[\\s\\S]*${version}`, "i"));
   }
   assert.match(recurring, /recurring_access_integrity_version[\s\S]*33/i);
   assert.match(recurring, /store_scope_integrity_version[\s\S]*34/i);
+  assert.match(recurring, /release_blocker_integrity_version[\s\S]*36/i);
   assert.match(recurring, /access-integration\.yml/);
 });

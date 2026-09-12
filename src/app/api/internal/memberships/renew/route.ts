@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { chargeRecurringPermission, verifyRecurringPermission } from "@/lib/base-spend-permissions";
+import { verifyRecurringPermission } from "@/lib/base-spend-permissions";
 import { supabaseAdmin } from "@/lib/db/client";
 import { verifyUsdcTransfer } from "@/lib/payments/verify";
 import { verifyLinkedRecurringPayer } from "@/lib/recurring-access";
@@ -64,9 +64,15 @@ export async function GET(req: Request) {
       if (begun.error) { totals.pending += 1; continue; }
       const attempt = asRecord(begun.data);
       if (attempt.outcome === "already_charged" || attempt.outcome === "not_due") continue;
+      if (attempt.outcome === "manual_reconcile") { totals.blocked += 1; continue; }
       const attemptId = String(attempt.attempt_id ?? "");
       let txHash = typeof attempt.tx_hash === "string" ? attempt.tx_hash : "";
       if (attempt.outcome === "charge") {
+        const started = await db.rpc("mark_recurring_charge_started", { p_attempt_id: attemptId });
+        if (started.error || started.data !== true) { totals.pending += 1; continue; }
+        // From this point a provider exception is submission-ambiguous. The
+        // durable `charging` state prevents a second debit until reconciled.
+        const { chargeRecurringPermission } = await import("@/lib/base-spend-permissions");
         const charged = await chargeRecurringPermission({
           subscriptionId: agreement.base_subscription_id,
           payer: agreement.payer_address,
@@ -87,7 +93,17 @@ export async function GET(req: Request) {
         expectedRecipient: agreement.accepted_recipient,
         expectedAmountUnits: BigInt(agreement.accepted_amount_usdc_units),
       });
-      if (!evidence) { totals.pending += 1; continue; }
+      if (evidence.status === "unavailable") { totals.pending += 1; continue; }
+      if (evidence.status === "invalid") {
+        const failed = await db.rpc("fail_recurring_renewal", {
+          p_attempt_id: attemptId, p_failure_stage: "evidence_invalid",
+        });
+        const outcome = asRecord(failed.data).outcome;
+        if (outcome === "grace") totals.grace += 1;
+        else if (outcome === "expired") totals.expired += 1;
+        else totals.blocked += 1;
+        continue;
+      }
       const settled = await db.rpc("settle_recurring_renewal", {
         p_attempt_id: attemptId, p_tx_hash: txHash, p_confirmed_at: evidence.blockTimestamp.toISOString(),
       });

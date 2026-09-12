@@ -11,7 +11,7 @@ import {
   ensureJwtPlaybackPolicy,
   requiresJwtPolicyUpgrade,
 } from "@/lib/livepeer/policy-sync";
-import { publishCreatorContentPolicy } from "@/lib/content-policy-server";
+import { prepareCreatorContentPolicy } from "@/lib/content-policy-server";
 
 export async function PATCH(req: Request) {
   let body: unknown;
@@ -59,6 +59,15 @@ export async function PATCH(req: Request) {
 
   const providerId = typeof currentRow.data.livepeer_id === "string" ? currentRow.data.livepeer_id : "";
   const hasContentPolicy = record.contentPolicy !== undefined;
+  const preparedPolicy = hasContentPolicy
+    ? await prepareCreatorContentPolicy(db, {
+      creatorId: owner.walletAddress,
+      resourceKind: "livestream",
+      resourceId: String(currentRow.data.playback_id),
+      policyInput: record.contentPolicy,
+    })
+    : null;
+  if (preparedPolicy && !preparedPolicy.ok) return bad(preparedPolicy.error);
   if ((hasContentPolicy && providerId) || requiresJwtPolicyUpgrade(currentRow.data.view_mode, parsed.value.viewMode, providerId)) {
     try {
       await ensureJwtPlaybackPolicy({ kind: "stream", providerId });
@@ -67,25 +76,27 @@ export async function PATCH(req: Request) {
     }
   }
 
-  const { data, error } = await db
-    .from("streams")
-    .update(streamControlToRow(parsed.value))
-    .eq("playback_id", currentRow.data.playback_id)
-    .eq("creator_id", owner.walletAddress)
-    .select("*")
-    .single();
-
-  if (error) return NextResponse.json({ ok: false, error: "stream_update_failed" }, { status: 500 });
-  let final = data;
-  if (hasContentPolicy) {
-    const policyResult = await publishCreatorContentPolicy(db, {
-      creatorId: owner.walletAddress,
-      resourceKind: "livestream",
-      resourceId: String(currentRow.data.playback_id),
-      policyInput: record.contentPolicy,
+  let final;
+  if (preparedPolicy?.ok) {
+    const written = await db.rpc("write_stream_with_policy", {
+      p_creator_id: owner.walletAddress,
+      p_playback_id: String(currentRow.data.playback_id),
+      p_patch: streamControlToRow(parsed.value),
+      p_policy: preparedPolicy.policy.policy,
+      p_amount_usdc_units: preparedPolicy.policy.amountUsdcUnits?.toString() ?? null,
+      p_includes_replay: preparedPolicy.policy.includesReplay,
     });
-    if (!policyResult.ok) return bad(policyResult.error);
-    final = (await db.from("streams").select("*").eq("playback_id", currentRow.data.playback_id).single()).data;
+    if (written.error) return NextResponse.json({ ok: false, error: "stream_update_failed" }, { status: 500 });
+    final = written.data;
+  } else {
+    const written = await db.from("streams")
+      .update(streamControlToRow(parsed.value))
+      .eq("playback_id", currentRow.data.playback_id)
+      .eq("creator_id", owner.walletAddress)
+      .select("*")
+      .single();
+    if (written.error) return NextResponse.json({ ok: false, error: "stream_update_failed" }, { status: 500 });
+    final = written.data;
   }
   if (!final) return NextResponse.json({ ok: false, error: "stream_update_failed" }, { status: 500 });
   return NextResponse.json({ ok: true, stream: rowToStream(final) });

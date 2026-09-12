@@ -108,12 +108,20 @@ const EXPECTATIONS = [
   ["0034", "table", "product_private_resources", null, "private digital delivery"],
   ["0034", "column", "products", "fulfillment_kind", "physical/digital Store scope"],
   ["0034", "rpc", "store_scope_integrity_version", null, "Store scope integrity marker"],
+  ["0035", "rpc", "mark_recurring_charge_started", null, "durable recurring charge ownership"],
+  ["0035", "rpc", "write_stream_with_policy", null, "atomic stream policy writes"],
+  ["0035", "rpc", "write_video_with_policy", null, "atomic VOD policy writes"],
+  ["0035", "rpc", "create_video_with_policy", null, "atomic VOD creation"],
+  ["0035", "table", "commerce_entitlement_quarantine", null, "ambiguous historical fulfillment review"],
+  ["0035", "rpc", "release_blocker_integrity_version", null, "release blocker integrity marker"],
+  ["0036", "rpc", "release_blocker_integrity_version", null, "release blocker follow-up integrity marker"],
 ];
 
 const INTEGRITY_VERSIONS = [
   ["0032", "access_settlement_integrity_version", 32],
   ["0033", "recurring_access_integrity_version", 33],
   ["0034", "store_scope_integrity_version", 34],
+  ["0036", "release_blocker_integrity_version", 36],
 ];
 
 const LEGACY_PAYMENT_RESERVATIONS = [

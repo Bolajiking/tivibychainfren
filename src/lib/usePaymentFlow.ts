@@ -72,6 +72,12 @@ export function usePaymentFlow() {
     setErrorCode(null);
   }, []);
 
+  const rejectInvalidSettlement = useCallback((settlement: PendingSettlement) => {
+    clearPendingPayment(settlement.txHash);
+    clearPendingPaymentAction(settlement.paymentIntentId);
+    setPendingSettlement(null);
+  }, []);
+
   const finishLocalPayment = useCallback((args: PendingSettlement, productName?: string, recipientName?: string) => {
     if (!hasProjectedTransaction(args.txHash, useSession.getState().transactions)) {
       spend(args.amountUsd);
@@ -140,6 +146,10 @@ export function usePaymentFlow() {
             const settled = await settlePayment(existing);
             const classification = classifyCommercePaymentResult(settled);
             if (classification.kind === "retryable") throw new Error(classification.error);
+            if (classification.kind === "rejected") {
+              rejectInvalidSettlement(existing);
+              throw new Error(classification.error);
+            }
             projectTerminalPayment(existing, settled, unlockKeys, recipientName);
             setPendingSettlement(null);
             setPhase("success");
@@ -246,6 +256,10 @@ export function usePaymentFlow() {
           const settled = confirmation.settlement;
           const classification = classifyCommercePaymentResult(settled);
           if (classification.kind === "retryable") throw new Error(classification.error);
+          if (classification.kind === "rejected") {
+            rejectInvalidSettlement(settlement);
+            throw new Error(classification.error);
+          }
           projectTerminalPayment(settlement, settled, unlockKeys, recipientName);
 
           setPhase("success");
@@ -271,7 +285,7 @@ export function usePaymentFlow() {
         setIsBusy(false);
       }
     },
-    [user, pendingSettlement, projectTerminalPayment],
+    [user, pendingSettlement, projectTerminalPayment, rejectInvalidSettlement],
   );
 
   const retrySettlement = useCallback(async (): Promise<PaymentRunResult | null> => {
@@ -286,6 +300,10 @@ export function usePaymentFlow() {
       const settled = await settlePayment(attempt);
       const classification = classifyCommercePaymentResult(settled);
       if (classification.kind === "retryable") throw new Error(classification.error);
+      if (classification.kind === "rejected") {
+        rejectInvalidSettlement(attempt);
+        throw new Error(classification.error);
+      }
       projectTerminalPayment(attempt, settled);
       setPendingSettlement(null);
       setPhase("success");
@@ -300,7 +318,7 @@ export function usePaymentFlow() {
       inFlight.current.release();
       setIsBusy(false);
     }
-  }, [pendingSettlement, projectTerminalPayment]);
+  }, [pendingSettlement, projectTerminalPayment, rejectInvalidSettlement]);
 
   return { phase, error, errorCode, isBusy, run, retrySettlement, hasPendingSettlement: pendingSettlement !== null, reset };
 }
@@ -331,7 +349,9 @@ function paymentErrorMessage(code: string): string {
     case "payer_not_owned":
       return "This payment must come from your signed-in wallet.";
     case "tx_unverified":
-      return "We couldn't verify the transfer yet. Wait a moment and try again.";
+      return "That transaction did not contain the expected payment. Start the purchase again; this transaction will not be retried.";
+    case "tx_verification_unavailable":
+      return "Your payment is still safe. Chain verification is temporarily unavailable—wait a moment and try again without paying twice.";
     case "tx_already_settled":
       return "That payment was already confirmed.";
     case "bad_resource":
