@@ -17,8 +17,11 @@ if (!/^0x[0-9a-fA-F]{40}$/.test(process.env.BASE_SUBSCRIPTION_OWNER_ADDRESS ?? "
 if (process.env.RECURRING_MAINNET_ENABLED !== "true") failures.push("RECURRING_MAINNET_ENABLED must be true");
 
 const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
-for (const path of ["/api/internal/payments/reconcile", "/api/internal/memberships/renew"]) {
-  if (!vercel.crons?.some((entry) => entry.path === path && entry.schedule === "*/5 * * * *")) failures.push(`missing five-minute cron ${path}`);
+for (const [path, schedule] of [
+  ["/api/internal/payments/reconcile", "0 1 * * *"],
+  ["/api/internal/memberships/renew", "0 2 * * *"],
+]) {
+  if (!vercel.crons?.some((entry) => entry.path === path && entry.schedule === schedule)) failures.push(`missing Hobby-compatible daily cron ${path}`);
 }
 const migration = await readFile(new URL("../supabase/migrations/0033_recurring_access.sql", import.meta.url), "utf8");
 for (const marker of ["recurring_payment_agreements", "recurring_renewal_attempts", "claim_due_recurring_agreements", "recurring_access_integrity_version", "interval '13 months'", "for update skip locked"]) {

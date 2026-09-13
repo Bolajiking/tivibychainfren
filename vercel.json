@@ -2,11 +2,11 @@
   "crons": [
     {
       "path": "/api/internal/payments/reconcile",
-      "schedule": "*/5 * * * *"
+      "schedule": "0 1 * * *"
     },
     {
       "path": "/api/internal/memberships/renew",
-      "schedule": "*/5 * * * *"
+      "schedule": "0 2 * * *"
     }
   ]
 }

@@ -126,6 +126,9 @@ test("recurring availability and production preflight fail closed", async () => 
   const vercel = JSON.parse(await read("vercel.json"));
   assert.deepEqual(vercel.crons.find((cron) => cron.path === "/api/internal/memberships/renew"), {
     path: "/api/internal/memberships/renew",
-    schedule: "*/5 * * * *",
+    schedule: "0 2 * * *",
   });
+  assert.match(preflight, /0 1 \* \* \*/);
+  assert.match(preflight, /0 2 \* \* \*/);
+  assert.match(preflight, /Hobby-compatible daily cron/i);
 });

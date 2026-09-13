@@ -97,7 +97,7 @@ test("recovery claims rows with skip-locked semantics, re-verifies evidence, and
   assert.doesNotMatch(response, /payer|recipient|txHash/);
   assert.match(script, /api\/internal\/payments\/reconcile/);
   const config = JSON.parse(vercel);
-  assert.ok(config.crons.some((cron) => cron.path === "/api/internal/payments/reconcile" && cron.schedule === "*/5 * * * *"));
+  assert.ok(config.crons.some((cron) => cron.path === "/api/internal/payments/reconcile" && cron.schedule === "0 1 * * *"));
 });
 
 test("ambiguous channel pass checkout requires an explicit plan and pending grants have safe UI copy", async () => {
@@ -113,6 +113,8 @@ test("ambiguous channel pass checkout requires an explicit plan and pending gran
 test("mainnet preflight requires the recovery secret, schedule, schema columns, and integrity marker", async () => {
   const source = await read("scripts/payment-mainnet-preflight.mjs");
   assert.match(source, /CRON_SECRET/);
+  assert.match(source, /0 1 \* \* \*/);
+  assert.match(source, /Hobby-compatible daily recovery schedule/i);
   assert.match(source, /vercel\.json/);
   assert.match(source, /access_settlement_integrity_version/);
   assert.match(source, /subject_kind/);

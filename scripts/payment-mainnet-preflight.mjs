@@ -135,10 +135,10 @@ const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.me
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
 const quoteSource = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
 const vercelConfig = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
-if (!Array.isArray(vercelConfig.crons) || !vercelConfig.crons.some((cron) => cron.path === "/api/internal/payments/reconcile" && cron.schedule === "*/5 * * * *")) {
+if (!Array.isArray(vercelConfig.crons) || !vercelConfig.crons.some((cron) => cron.path === "/api/internal/payments/reconcile" && cron.schedule === "0 1 * * *")) {
   fail("payment reconciliation cron is missing or has the wrong schedule in vercel.json");
 }
-ok("payment reconciliation secret and five-minute recovery schedule");
+ok("payment reconciliation secret and Hobby-compatible daily recovery schedule");
 if (quoteSource.includes("ENABLE_MAINNET_PHYSICAL_COMMERCE")
   || !/fulfillment_kind[\s\S]*===\s*"physical"\)\s*return bad\("physical_payments_unavailable"\)/.test(quoteSource)) {
   fail("production physical quotes are not unconditionally closed");
