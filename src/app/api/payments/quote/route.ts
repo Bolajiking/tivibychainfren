@@ -7,6 +7,7 @@ import { isMockCheckoutSessionValid, reserveMockCommercePaymentIntent, reserveMo
 import { normalizeAddress, isEvmAddress } from "@/lib/access";
 import { asRecord } from "@/lib/input-normalizers";
 import { paymentSubjectFromMoment, type PaymentSubject } from "@/lib/payment-settlement";
+import { physicalCheckoutEnabled } from "@/lib/physical-checkout";
 
 type PayableMoment = "unlock" | "subscribe" | "tip" | "buy";
 type Resource = { kind: "stream" | "video"; playbackId: string };
@@ -48,10 +49,17 @@ export async function POST(req: Request) {
   }
   if (!subject) return bad(moment === "unlock" ? "bad_resource" : moment === "buy" ? "bad_product" : "bad_creator");
 
-  // Physical transfers stay closed until inventory reservation/escrow lands.
+  // Physical quotes bind the buyer's encrypted delivery checkout and hold one
+  // unit of stock in reserve_access_payment_intent. They stay closed until the
+  // server switch is enabled through a separate reviewed release.
+  let checkoutSessionId: string | null = null;
   if (subject.kind === "store_product") {
     const product = await db.from("products").select("fulfillment_kind").eq("id", subject.productId).maybeSingle();
-    if (product.data?.fulfillment_kind === "physical") return bad("physical_payments_unavailable");
+    if (product.data?.fulfillment_kind === "physical") {
+      if (!physicalCheckoutEnabled(payer)) return bad("physical_payments_unavailable");
+      checkoutSessionId = safeUuid(input.checkoutSessionId) ?? null;
+      if (!checkoutSessionId) return bad("checkout_required");
+    }
   }
   const resourceId = subject.kind === "tip" ? subject.resourceId ?? null : null;
   const reserved = await db.rpc("reserve_access_payment_intent", {
@@ -64,6 +72,7 @@ export async function POST(req: Request) {
     p_tip_amount_usdc_units: subject.kind === "tip" ? usdToUnits(input.amountUsd) : null,
     p_message: subject.kind === "tip" ? optionalString(input.message)?.slice(0, 500) ?? null : null,
     p_sender: subject.kind === "tip" ? optionalString(input.sender)?.slice(0, 80) ?? null : null,
+    p_checkout_session_id: checkoutSessionId,
   });
   return canonicalReservedQuote(reserved);
 }
@@ -80,7 +89,8 @@ function canonicalReservedQuote(reserved: { data: unknown; error: unknown }) {
   const intent = asRecord(Array.isArray(reserved.data) ? reserved.data[0] : reserved.data);
   const outcome = optionalString(intent.outcome);
   if (outcome !== "reserved") return bad(outcome ?? "quote_failed",
-    outcome === "operation_conflict" || outcome === "offer_changed_pending" ? 409 : 400);
+    outcome === "operation_conflict" || outcome === "offer_changed_pending"
+      || outcome === "sold_out" || outcome === "checkout_expired" ? 409 : 400);
   const paymentIntentId = optionalString(intent.payment_intent_id);
   const destination = normalizeAddress(String(intent.recipient ?? ""));
   const units = Number(intent.amount_usdc_units);
@@ -127,6 +137,10 @@ function safeOperationId(value: unknown) {
   const operationId = optionalString(value);
   return operationId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId)
     ? operationId.toLowerCase() : undefined;
+}
+function safeUuid(value: unknown) {
+  const id = optionalString(value);
+  return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : undefined;
 }
 function positiveUnits(value: number) { return Number.isSafeInteger(value) && value > 0; }
 function usdToUnits(value: unknown) {

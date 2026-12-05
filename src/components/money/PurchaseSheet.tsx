@@ -46,7 +46,7 @@ export function PurchaseSheet({
   const [receipt, setReceipt] = useState<{ ref: string; outcome: string } | null>(null);
   // Kept only while this sheet is open. Delivery PII is never put in the
   // session store, receipt, toast, or URL.
-  const [delivery, setDelivery] = useState({ name: "", address: "", city: "", country: "" });
+  const [delivery, setDelivery] = useState({ name: "", address: "", city: "", postalCode: "", country: "", phone: "" });
   const [creatingCheckout, setCreatingCheckout] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
@@ -75,8 +75,8 @@ export function PurchaseSheet({
       if (pending?.moment === "buy" && pending.product?.id === product!.id && pending.checkoutSessionId) {
         checkoutSessionId = pending.checkoutSessionId;
       } else if (!pending) {
-        if (!delivery.name.trim() || !delivery.address.trim() || !delivery.city.trim() || !delivery.country.trim()) {
-          setCheckoutError("Add your delivery details before paying for this physical item.");
+        if (!delivery.name.trim() || !delivery.address.trim() || !delivery.city.trim() || !delivery.country.trim() || !delivery.phone.trim()) {
+          setCheckoutError("Add your delivery details and a phone number before paying for this physical item.");
           return;
         }
         setCreatingCheckout(true);
@@ -115,7 +115,7 @@ export function PurchaseSheet({
     if (!next) {
       reset();
       setReceipt(null);
-      setDelivery({ name: "", address: "", city: "", country: "" });
+      setDelivery({ name: "", address: "", city: "", postalCode: "", country: "", phone: "" });
     }
     onOpenChange(next);
   }
@@ -186,7 +186,9 @@ export function PurchaseSheet({
                   <input value={delivery.name} onChange={(e) => setDelivery((current) => ({ ...current, name: e.target.value }))} placeholder="Full name" autoComplete="name" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none col-span-2" />
                   <input value={delivery.address} onChange={(e) => setDelivery((current) => ({ ...current, address: e.target.value }))} placeholder="Street address" autoComplete="street-address" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none col-span-2" />
                   <input value={delivery.city} onChange={(e) => setDelivery((current) => ({ ...current, city: e.target.value }))} placeholder="City" autoComplete="address-level2" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none" />
+                  <input value={delivery.postalCode} onChange={(e) => setDelivery((current) => ({ ...current, postalCode: e.target.value }))} placeholder="Postal code (optional)" autoComplete="postal-code" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none" />
                   <input value={delivery.country} onChange={(e) => setDelivery((current) => ({ ...current, country: e.target.value }))} placeholder="Country" autoComplete="country-name" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none" />
+                  <input value={delivery.phone} onChange={(e) => setDelivery((current) => ({ ...current, phone: e.target.value }))} placeholder="Phone for the courier" type="tel" inputMode="tel" autoComplete="tel" className="h-10 rounded-[10px] border border-white/12 bg-white/[0.05] px-3 text-[12px] text-white placeholder:text-faint focus:border-beam focus:outline-none" />
                 </div>
               </div>
             )}
@@ -236,6 +238,8 @@ function checkoutErrorMessage(code: string): string {
   if (code === "unauthorized") return "Sign in again to save your delivery details.";
   if (code === "bad_checkout" || code === "bad_delivery") return "Check your delivery details and try again.";
   if (code === "bad_product") return "This item is no longer available.";
+  if (code === "physical_payments_unavailable") return "Physical checkout isn't open yet. Digital purchases still work.";
+  if (code === "sold_out") return "The last one is being held for another buyer. Try again in a few minutes.";
   return "We couldn't save your delivery details. Try again.";
 }
 

@@ -9,7 +9,7 @@ import { getAccessToken } from "@/lib/auth/privy-bridge";
 import { MOCK_MODE } from "@/lib/config";
 import type { CreatorOrder, PhysicalFulfilmentStatus } from "@/lib/types";
 
-type Delivery = { name?: string; address?: string; city?: string; country?: string };
+type Delivery = { name?: string; address?: string; city?: string; postalCode?: string; country?: string; phone?: string };
 type OrderDetail = CreatorOrder & { delivery?: Delivery };
 
 export function OrdersManager({ orders: initial, creatorId }: { orders: CreatorOrder[]; creatorId: string }) {
@@ -60,7 +60,7 @@ export function OrdersManager({ orders: initial, creatorId }: { orders: CreatorO
     <Sheet open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }} title="Order details">
       {selected && <div className="flex flex-col gap-4">
         <div><div className="font-display text-[19px] font-semibold">{selected.productSnapshot.name}</div><div className="receipt mt-1 text-earn">${selected.amount.toFixed(2)} USDC</div><div className="mt-1 break-all text-[10px] text-faint">Payment {selected.txHash}</div></div>
-        {selected.delivery && <div className="rounded-[14px] border border-white/10 bg-canvas p-3 text-[12px] leading-relaxed text-ink-dim"><div className="mb-1 font-semibold text-white">Delivery</div><div>{selected.delivery.name}</div><div>{selected.delivery.address}</div><div>{selected.delivery.city}</div><div>{selected.delivery.country}</div></div>}
+        {selected.delivery && <div className="rounded-[14px] border border-white/10 bg-canvas p-3 text-[12px] leading-relaxed text-ink-dim"><div className="mb-1 font-semibold text-white">Delivery</div><div>{selected.delivery.name}</div><div>{selected.delivery.address}</div><div>{[selected.delivery.city, selected.delivery.postalCode].filter(Boolean).join(" ")}</div><div>{selected.delivery.country}</div>{selected.delivery.phone && <div>{selected.delivery.phone}</div>}</div>}
         {selected.fulfillmentStatus && <div><div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-faint">Fulfilment · {selected.fulfillmentStatus}</div><div className="flex flex-wrap gap-2">{nextStatuses(selected.fulfillmentStatus).map((status) => <Button key={status} size="sm" variant="ghost" disabled={loading === selected.id} onClick={() => void updateFulfillment(status)}>{status}</Button>)}</div></div>}
       </div>}
     </Sheet>

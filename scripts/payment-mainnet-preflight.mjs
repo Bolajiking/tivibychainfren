@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Read-only launch gate for Base USDC payments. Never creates or sends a transaction. */
+import { createDecipheriv } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 await loadLocalEnv();
@@ -75,10 +76,11 @@ for (const procedure of [
   "recurring_access_integrity_version", "write_creator_product_with_resource", "store_scope_integrity_version",
   "mark_recurring_charge_started", "write_stream_with_policy", "write_video_with_policy",
   "create_video_with_policy", "release_blocker_integrity_version",
+  "physical_checkout_integrity_version",
 ]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
-ok("production payment, access, recurring, and Store procedures through migration 0036");
+ok("production payment, access, recurring, and Store procedures through migration 0037");
 const intentSchema = schema.definitions?.payment_intents ?? schema.components?.schemas?.payment_intents;
 const intentSchemaText = JSON.stringify(intentSchema ?? {});
 if (!intentSchemaText.includes("client_operation_id") || !intentSchemaText.includes("superseded_at")) {
@@ -96,11 +98,12 @@ for (const [procedure, expected] of [
   ["recurring_access_integrity_version", 33],
   ["store_scope_integrity_version", 34],
   ["release_blocker_integrity_version", 36],
+  ["physical_checkout_integrity_version", 37],
 ]) {
   const actual = await supabaseRpc(procedure, {});
   if (actual !== expected) fail(`${procedure} is ${String(actual)}, expected ${expected}`);
 }
-ok("unified access integrity markers through migration 0036");
+ok("unified access and physical checkout integrity markers through migration 0037");
 const commerceReservationRpc = JSON.stringify(schema.paths?.["/rpc/reserve_commerce_payment_intent"] ?? {});
 if (!commerceReservationRpc.includes("p_offer_revision") || !commerceReservationRpc.includes("p_amount_usdc_units")) {
   fail("production payment operation subject binding from migration 0029 is missing");
@@ -134,15 +137,21 @@ ok("legacy payment reservation overloads are fail-closed through migration 0030"
 const paymentSource = await readFile(new URL("../src/lib/payments.ts", import.meta.url), "utf8");
 const transferSource = await readFile(new URL("../src/app/api/payments/transfer/route.ts", import.meta.url), "utf8");
 const quoteSource = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
+const checkoutSource = await readFile(new URL("../src/app/api/checkout/route.ts", import.meta.url), "utf8");
+const physicalSwitchSource = await readFile(new URL("../src/lib/physical-checkout.ts", import.meta.url), "utf8");
 const vercelConfig = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
 if (!Array.isArray(vercelConfig.crons) || !vercelConfig.crons.some((cron) => cron.path === "/api/internal/payments/reconcile" && cron.schedule === "0 1 * * *")) {
   fail("payment reconciliation cron is missing or has the wrong schedule in vercel.json");
 }
 ok("payment reconciliation secret and Hobby-compatible daily recovery schedule");
+const physicalGate = /if\s*\(!physicalCheckoutEnabled\(\w+\)\)\s*return bad\("physical_payments_unavailable"\)/;
 if (quoteSource.includes("ENABLE_MAINNET_PHYSICAL_COMMERCE")
-  || !/fulfillment_kind[\s\S]*===\s*"physical"\)\s*return bad\("physical_payments_unavailable"\)/.test(quoteSource)) {
-  fail("production physical quotes are not unconditionally closed");
+  || !physicalGate.test(quoteSource) || !physicalGate.test(checkoutSource)
+  || !/p_checkout_session_id:\s*checkoutSessionId/.test(quoteSource)
+  || !/mode === "enabled"/.test(physicalSwitchSource) || !/mode !== "canary"\) return false/.test(physicalSwitchSource)) {
+  fail("production physical quotes and delivery checkout are not closed behind the physical checkout switch");
 }
+await checkPhysicalCheckout();
 if (!paymentSource.includes("/api/payments/transfer")) fail("payments do not use Privy's Transfer API");
 if (/encodeFunctionData|erc20Abi|eth_sendTransaction/.test(paymentSource)) fail("payments still construct a raw EVM transfer");
 if (!transferSource.includes('asset: "usdc"') || !transferSource.includes('chain: "base"')) fail("Transfer API is not bound to Base USDC");
@@ -157,6 +166,72 @@ if (canaryHash) await verifyCanary(canaryHash);
 else console.log("  pending  optional real-money canary (set MAINNET_CANARY_TX_HASH and its expected sender/recipient/amount)");
 
 console.log("\nPayment mainnet preflight passed.");
+
+/**
+ * Direct physical payments stay off unless TVINBIO_PHYSICAL_CHECKOUT is set.
+ * "canary" opens them to one owner wallet so a real order can be placed;
+ * "enabled" opens them to everyone and requires proof that such an order went
+ * through the production payment provider with a readable delivery.
+ */
+async function checkPhysicalCheckout() {
+  const setting = process.env.TVINBIO_PHYSICAL_CHECKOUT;
+  if (setting === undefined || setting === "" || setting === "disabled") {
+    ok("physical Store payments are closed (TVINBIO_PHYSICAL_CHECKOUT is off)");
+    return;
+  }
+  if (setting !== "enabled" && setting !== "canary") fail("TVINBIO_PHYSICAL_CHECKOUT must be unset, \"disabled\", \"canary\" or \"enabled\"");
+  const keyring = deliveryKeyring();
+  if (!keyring) fail("physical checkout is on but TVINBIO_ORDER_DATA_KEYS / TVINBIO_ORDER_DATA_KEY_VERSION are missing or invalid");
+  if (setting === "canary") {
+    if (!/^0x[a-f0-9]{40}$/.test(process.env.PHYSICAL_CHECKOUT_CANARY_BUYER?.trim().toLowerCase() ?? "")) {
+      fail("canary physical checkout needs PHYSICAL_CHECKOUT_CANARY_BUYER set to the owner's wallet");
+    }
+    ok("physical Store payments open only to the canary buyer wallet");
+    return;
+  }
+  const orderId = process.env.PHYSICAL_CHECKOUT_CANARY_ORDER_ID ?? "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+    fail("physical checkout is enabled but PHYSICAL_CHECKOUT_CANARY_ORDER_ID (a real paid physical order) is missing");
+  }
+  const [order] = await supabaseSelect("orders", `id=eq.${orderId}&select=id,product_id,tx_hash,fulfillment_status`);
+  if (!order?.tx_hash || !order.fulfillment_status) fail("physical canary order is missing, unpaid, or not a physical order");
+  const [product] = await supabaseSelect("products", `id=eq.${encodeURIComponent(order.product_id)}&select=fulfillment_kind`);
+  if (product?.fulfillment_kind !== "physical") fail("physical canary order is not for a physical product");
+  const [envelope] = await supabaseSelect("order_delivery_envelopes", `order_id=eq.${orderId}&deleted_at=is.null&select=envelope`);
+  const delivery = envelope && decryptDelivery(envelope.envelope, keyring);
+  if (!delivery || !["name", "address", "city", "country", "phone"].every((field) => typeof delivery[field] === "string" && delivery[field].trim())) {
+    fail("physical canary delivery is missing or cannot be decrypted with the configured keyring");
+  }
+  const receipt = await rpc("eth_getTransactionReceipt", [order.tx_hash]);
+  if (!receipt || receipt.status !== "0x1") fail("physical canary payment is missing or failed on Base");
+  ok("physical Store checkout enabled with a decryptable real-money canary order");
+}
+
+function deliveryKeyring() {
+  const current = process.env.TVINBIO_ORDER_DATA_KEY_VERSION;
+  try {
+    const keys = JSON.parse(process.env.TVINBIO_ORDER_DATA_KEYS ?? "");
+    const key = typeof current === "string" && current ? Buffer.from(String(keys?.[current] ?? ""), "base64") : null;
+    return key && key.length === 32 ? keys : null;
+  } catch { return null; }
+}
+
+function decryptDelivery(envelope, keys) {
+  try {
+    const key = Buffer.from(String(keys[envelope.keyVersion] ?? ""), "base64");
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "base64"));
+    decipher.setAuthTag(Buffer.from(envelope.authTag, "base64"));
+    return JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64")), decipher.final()]).toString("utf8"));
+  } catch { return null; }
+}
+
+async function supabaseSelect(table, query) {
+  const response = await fetch(`${supabaseUrl}/rest/v1/${table}?${query}`, {
+    headers: { apikey: serviceKey, authorization: `Bearer ${serviceKey}`, accept: "application/json" },
+  });
+  if (!response.ok) fail(`Supabase read of ${table} failed (${response.status})`);
+  return response.json();
+}
 
 async function verifyCanary(txHash) {
   const sender = process.env.MAINNET_CANARY_SENDER?.toLowerCase();
