@@ -138,7 +138,7 @@ test("live release preflights require every unified access integrity boundary", 
     "recurring_payment_agreements", "recurring_renewal_attempts", "product_private_resources",
     "access_settlement_integrity_version", "recurring_access_integrity_version", "store_scope_integrity_version", "release_blocker_integrity_version",
   ]) assert.match(schema, new RegExp(marker, "i"));
-  for (const [marker, version] of [["access_settlement_integrity_version", 32], ["recurring_access_integrity_version", 33], ["store_scope_integrity_version", 34], ["release_blocker_integrity_version", 36], ["physical_checkout_integrity_version", 37]]) {
+  for (const [marker, version] of [["access_settlement_integrity_version", 32], ["recurring_access_integrity_version", 33], ["store_scope_integrity_version", 34], ["release_blocker_integrity_version", 36], ["physical_checkout_integrity_version", 38]]) {
     assert.match(schema, new RegExp(`${marker}[\\s\\S]*${version}`, "i"));
     assert.match(payments, new RegExp(`${marker}[\\s\\S]*${version}`, "i"));
   }

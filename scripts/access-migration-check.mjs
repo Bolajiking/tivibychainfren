@@ -11,12 +11,12 @@ import { spawnSync } from "node:child_process";
 
 const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
 const files = (await readdir(migrationsDir))
-  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0037_physical_checkout.sql")
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0038_physical_checkout.sql")
   .filter((name) => name !== "0009_channel_art_bucket.sql")
   .sort();
 
-if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql") || !files.includes("0034_store_scope_cleanup.sql") || !files.includes("0035_release_blockers.sql") || !files.includes("0036_release_blocker_followups.sql") || !files.includes("0037_physical_checkout.sql")) {
-  throw new Error("access migrations through 0037 are missing");
+if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql") || !files.includes("0034_store_scope_cleanup.sql") || !files.includes("0035_release_blockers.sql") || !files.includes("0036_release_blocker_followups.sql") || !files.includes("0038_physical_checkout.sql")) {
+  throw new Error("access migrations through 0038 are missing");
 }
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL || process.env.ACCESS_DATABASE_URL;
@@ -682,7 +682,7 @@ $access_invariants$;
 
 let sql;
 if (disposable) {
-  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql", "0035_release_blockers.sql", "0036_release_blocker_followups.sql", "0037_physical_checkout.sql"].includes(name));
+  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql", "0035_release_blockers.sql", "0036_release_blocker_followups.sql", "0038_physical_checkout.sql"].includes(name));
   const migrations = await Promise.all(before.map((name) => readFile(new URL(name, migrationsDir), "utf8")));
   const accessMigration = await readFile(new URL("0031_access_domains.sql", migrationsDir), "utf8");
   const settlementMigration = await readFile(new URL("0032_access_settlement.sql", migrationsDir), "utf8");
@@ -690,7 +690,7 @@ if (disposable) {
   const storeMigration = await readFile(new URL("0034_store_scope_cleanup.sql", migrationsDir), "utf8");
   const blockerMigration = await readFile(new URL("0035_release_blockers.sql", migrationsDir), "utf8");
   const followupMigration = await readFile(new URL("0036_release_blocker_followups.sql", migrationsDir), "utf8");
-  const physicalMigration = await readFile(new URL("0037_physical_checkout.sql", migrationsDir), "utf8");
+  const physicalMigration = await readFile(new URL("0038_physical_checkout.sql", migrationsDir), "utf8");
   sql = String.raw`
 BEGIN;
 DO $roles$ BEGIN
@@ -1530,7 +1530,7 @@ DECLARE
   v_intent uuid; v_intent2 uuid;
   v_order uuid;
 BEGIN
-  IF physical_checkout_integrity_version() <> 37 THEN RAISE EXCEPTION 'physical checkout integrity version mismatch'; END IF;
+  IF physical_checkout_integrity_version() <> 38 THEN RAISE EXCEPTION 'physical checkout integrity version mismatch'; END IF;
   SELECT offer_revision INTO v_revision FROM products WHERE id='physical-hold';
   INSERT INTO commerce_checkout_sessions(product_id,buyer_address,offer_revision)
     VALUES ('physical-hold','0x00000000000000000000000000000000000000b1',v_revision) RETURNING id INTO v_s1;

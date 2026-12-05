@@ -40,8 +40,8 @@ test("physical quotes require the switch and a bound checkout session", async ()
   assert.match(quote, /outcome === "sold_out"/);
 });
 
-test("migration 0037 binds delivery, holds stock and keeps paid deliveries", async () => {
-  const migration = await read("supabase/migrations/0037_physical_checkout.sql");
+test("migration 0038 binds delivery, holds stock and keeps paid deliveries", async () => {
+  const migration = await read("supabase/migrations/0038_physical_checkout.sql");
   assert.match(migration, /add column if not exists payment_intent_id uuid unique references payment_intents/);
   assert.match(migration, /drop function if exists reserve_access_payment_intent\(text,text,text,text,text,text,bigint,text,text\)/);
   assert.match(migration, /p_checkout_session_id uuid default null/);
@@ -59,7 +59,7 @@ test("migration 0037 binds delivery, holds stock and keeps paid deliveries", asy
   assert.doesNotMatch(bump, /inventory/, "stock changes must not invalidate open quotes");
   assert.match(migration, /provisioning_state in \('payment_confirmed', 'grant_pending'\)/);
   assert.match(migration, /revoke all on function physical_units_held\(text\) from public, anon, authenticated/);
-  assert.match(migration, /physical_checkout_integrity_version[\s\S]*select 37/);
+  assert.match(migration, /physical_checkout_integrity_version[\s\S]*select 38/);
 });
 
 test("daily reconcile run also deletes expired delivery data", async () => {
@@ -73,6 +73,6 @@ test("payments preflight requires keys and a real canary order before physical c
   assert.match(preflight, /PHYSICAL_CHECKOUT_CANARY_ORDER_ID/);
   assert.match(preflight, /PHYSICAL_CHECKOUT_CANARY_BUYER/);
   assert.match(preflight, /TVINBIO_ORDER_DATA_KEYS/);
-  assert.match(preflight, /physical_checkout_integrity_version", 37/);
+  assert.match(preflight, /physical_checkout_integrity_version", 38/);
   assert.match(preflight, /"phone"/);
 });

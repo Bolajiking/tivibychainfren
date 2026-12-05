@@ -420,6 +420,6 @@ revoke all on function cleanup_unified_commerce_data() from public, anon, authen
 grant execute on function cleanup_unified_commerce_data() to service_role;
 
 create or replace function physical_checkout_integrity_version()
-returns integer language sql immutable security definer set search_path = public as $$ select 37 $$;
+returns integer language sql immutable security definer set search_path = public as $$ select 38 $$;
 revoke all on function physical_checkout_integrity_version() from public, anon, authenticated;
 grant execute on function physical_checkout_integrity_version() to service_role;

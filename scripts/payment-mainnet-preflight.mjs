@@ -80,7 +80,7 @@ for (const procedure of [
 ]) {
   if (!schema.paths?.[`/rpc/${procedure}`]) fail(`production schema is missing procedure ${procedure}`);
 }
-ok("production payment, access, recurring, and Store procedures through migration 0037");
+ok("production payment, access, recurring, and Store procedures through migration 0038");
 const intentSchema = schema.definitions?.payment_intents ?? schema.components?.schemas?.payment_intents;
 const intentSchemaText = JSON.stringify(intentSchema ?? {});
 if (!intentSchemaText.includes("client_operation_id") || !intentSchemaText.includes("superseded_at")) {
@@ -98,12 +98,12 @@ for (const [procedure, expected] of [
   ["recurring_access_integrity_version", 33],
   ["store_scope_integrity_version", 34],
   ["release_blocker_integrity_version", 36],
-  ["physical_checkout_integrity_version", 37],
+  ["physical_checkout_integrity_version", 38],
 ]) {
   const actual = await supabaseRpc(procedure, {});
   if (actual !== expected) fail(`${procedure} is ${String(actual)}, expected ${expected}`);
 }
-ok("unified access and physical checkout integrity markers through migration 0037");
+ok("unified access and physical checkout integrity markers through migration 0038");
 const commerceReservationRpc = JSON.stringify(schema.paths?.["/rpc/reserve_commerce_payment_intent"] ?? {});
 if (!commerceReservationRpc.includes("p_offer_revision") || !commerceReservationRpc.includes("p_amount_usdc_units")) {
   fail("production payment operation subject binding from migration 0029 is missing");
