@@ -290,13 +290,27 @@ test("unified access integration: channel, content, Store, renewal, cancellation
   fail("read purchased products", purchasedProducts.error);
   assert.deepEqual(new Set(purchasedProducts.data.map((product) => product.fulfillment_kind)), new Set(["digital", "physical"]));
 
-  const policies = new Map((await db.from("content_access_policies").select("*").eq("creator_id", ids.paidCreator)).data.map((policy) => [policy.resource_id, policy]));
+  const policiesResult = await db.from("content_access_policies").select("*").eq("creator_id", ids.paidCreator).eq("is_current", true);
+  fail("read current policies", policiesResult.error);
+  // The resolver takes the camelCase shapes that src/lib/access-repository.ts maps rows into.
+  const policies = new Map(policiesResult.data.map((row) => [row.resource_id, {
+    creatorId: row.creator_id, resourceKind: row.resource_kind, resourceId: row.resource_id,
+    policy: row.policy, resolutionState: row.resolution_state,
+  }]));
+  const channelGrants = grantsResult.data.map((row) => ({
+    creatorId: row.creator_id, memberAddress: row.member_address, grantKind: row.grant_kind, status: row.status,
+    startsAt: row.starts_at, expiresAt: row.expires_at, cancelledAt: row.cancelled_at,
+  }));
+  const contentEntitlements = entitlementsResult.data.map((row) => ({
+    creatorId: row.creator_id, buyerAddress: row.buyer_address, resourceKind: row.resource_kind,
+    resourceId: row.resource_id, livestreamEventId: row.livestream_event_id ?? null,
+  }));
   const decision = (viewerWallet, resourceId) => resolvePlaybackAccess({
     viewerWallet,
     resource: { creatorId: ids.paidCreator, resourceKind: "vod", resourceId },
-    policy: policies.get(resourceId),
-    channelGrants: grantsResult.data,
-    contentEntitlements: entitlementsResult.data,
+    policy: policies.get(resourceId) ?? null,
+    channelGrants,
+    contentEntitlements,
     dataAvailable: true,
     now: Date.now(),
   });
