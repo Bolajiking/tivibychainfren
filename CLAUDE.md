@@ -63,7 +63,7 @@ npm run payments:preflight
 npm run recurring:preflight
 ```
 
-The rollout begins in `compare`. Move to `new_reads` only after the integration workflow passes and comparison telemetry has no unexplained authorization divergence. Any divergence returns the feature to `compare`; it must never fall through to broader legacy access. Keep legacy mirrors through the documented observation window. Move to `legacy_rollback_closed` only after mirror reconciliation and zero unexplained divergences.
+The rollout begins in `compare`. Move to `new_reads` only after the integration workflow passes and comparison telemetry has no unexplained authorization divergence. Comparison telemetry is stored in `access_comparison_divergences` (one counted row per distinct disagreement from the playback and content-policy routes); a row is unexplained while its `explanation` is null. Any divergence returns the feature to `compare`; it must never fall through to broader legacy access. Keep legacy mirrors through the documented observation window. Move to `legacy_rollback_closed` only after mirror reconciliation and zero unexplained divergences.
 
 `ambiguous_resource_policy`, `ambiguous_legacy_subscription`, and `store_scope_quarantine` rows that could affect an allow/deny result block both `new_reads` and `legacy_rollback_closed`. Every Store-quarantined product must remain archived, unfeatured, and detached from a private resource until explicitly resolved. Historical informational quarantine may remain only when it cannot participate in authorization.
 

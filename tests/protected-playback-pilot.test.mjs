@@ -190,7 +190,8 @@ export async function readPlaybackAccessSnapshot({ embeddedWalletAddress }) {
     contentEntitlements: pilot.contentEntitlements.filter((entitlement) => mine(entitlement.buyerAddress)),
     dataAvailable: true,
   };
-}`,
+}
+export async function recordAccessComparisonDivergence() {}`,
   "@/lib/db/client": `
 export function supabaseAdmin() {
   const pilot = globalThis.__pilot;

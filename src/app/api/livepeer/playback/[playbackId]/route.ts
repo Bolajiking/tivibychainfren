@@ -14,7 +14,11 @@ import {
   playbackAuthenticationMode,
   resolvePlaybackAccess,
 } from "@/lib/access-resolver";
-import { readAccessFeaturePhase, readPlaybackAccessSnapshot } from "@/lib/access-repository";
+import {
+  readAccessFeaturePhase,
+  readPlaybackAccessSnapshot,
+  recordAccessComparisonDivergence,
+} from "@/lib/access-repository";
 import { requirePrivyUser, PrivyAuthError } from "@/lib/auth/server";
 import { config } from "@/lib/config";
 import { supabaseAdmin } from "@/lib/db/client";
@@ -111,6 +115,16 @@ export async function GET(req: Request, ctx: { params: Promise<{ playbackId: str
       divergenceId: opaqueDivergenceId(resourceKind, resource.playbackId),
       legacyAllowed,
       newAllowed: newDecision.allowed,
+    });
+    await recordAccessComparisonDivergence({
+      route: "playback",
+      creatorId: resource.creatorId,
+      resourceKind,
+      resourceId: resource.playbackId,
+      legacyAllowed,
+      newAllowed: newDecision.allowed,
+      newReason: newDecision.reason,
+      viewerAuthenticated: viewer !== null,
     });
   }
   const deferredAuthFailureStatus = viewer

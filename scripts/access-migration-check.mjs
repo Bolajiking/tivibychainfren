@@ -2,7 +2,7 @@
 /**
  * Unified-access migration verifier.
  *
- * Disposable mode applies every application migration through 0036 twice in a
+ * Disposable mode applies every application migration through 0038 twice in a
  * rollback-only transaction and verifies representative legacy backfills.
  * Live mode is read-only and checks invariants against an already migrated DB.
  */
@@ -682,7 +682,7 @@ $access_invariants$;
 
 let sql;
 if (disposable) {
-  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql", "0035_release_blockers.sql", "0036_release_blocker_followups.sql", "0038_physical_checkout.sql"].includes(name));
+  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql", "0035_release_blockers.sql", "0036_release_blocker_followups.sql", "0037_access_comparison_divergences.sql", "0038_physical_checkout.sql"].includes(name));
   const migrations = await Promise.all(before.map((name) => readFile(new URL(name, migrationsDir), "utf8")));
   const accessMigration = await readFile(new URL("0031_access_domains.sql", migrationsDir), "utf8");
   const settlementMigration = await readFile(new URL("0032_access_settlement.sql", migrationsDir), "utf8");
@@ -690,6 +690,7 @@ if (disposable) {
   const storeMigration = await readFile(new URL("0034_store_scope_cleanup.sql", migrationsDir), "utf8");
   const blockerMigration = await readFile(new URL("0035_release_blockers.sql", migrationsDir), "utf8");
   const followupMigration = await readFile(new URL("0036_release_blocker_followups.sql", migrationsDir), "utf8");
+  const divergenceMigration = await readFile(new URL("0037_access_comparison_divergences.sql", migrationsDir), "utf8");
   const physicalMigration = await readFile(new URL("0038_physical_checkout.sql", migrationsDir), "utf8");
   sql = String.raw`
 BEGIN;
@@ -757,6 +758,8 @@ ${blockerMigration}
 ${blockerMigration}
 ${followupMigration}
 ${followupMigration}
+${divergenceMigration}
+${divergenceMigration}
 ${physicalMigration}
 ${physicalMigration}
 -- The fixture predates immutable commerce entitlements. Resolve it exactly as

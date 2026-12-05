@@ -223,3 +223,40 @@ function mapEntitlement(row: Record<string, unknown>): PlaybackContentEntitlemen
       : String(row.livestream_event_id),
   };
 }
+
+export interface AccessComparisonDivergence {
+  route: "playback" | "content_policy";
+  creatorId: string;
+  resourceKind: ResourceKind;
+  resourceId: string;
+  legacyAllowed: boolean;
+  newAllowed: boolean;
+  newReason: string;
+  viewerAuthenticated: boolean;
+}
+
+/**
+ * Best-effort compare-phase telemetry. Never throws and never affects the
+ * served decision; a failed write is logged and dropped.
+ */
+export async function recordAccessComparisonDivergence(
+  divergence: AccessComparisonDivergence,
+  db: SupabaseClient | null = supabaseAdmin(),
+): Promise<void> {
+  if (!db || divergence.legacyAllowed === divergence.newAllowed) return;
+  try {
+    const { error } = await db.rpc("record_access_comparison_divergence", {
+      p_route: divergence.route,
+      p_creator_id: divergence.creatorId,
+      p_resource_kind: divergence.resourceKind,
+      p_resource_id: divergence.resourceId,
+      p_legacy_allowed: divergence.legacyAllowed,
+      p_new_allowed: divergence.newAllowed,
+      p_new_reason: divergence.newReason,
+      p_viewer_authenticated: divergence.viewerAuthenticated,
+    });
+    if (error) console.warn("[access-compare] divergence record failed", { code: error.code });
+  } catch {
+    console.warn("[access-compare] divergence record failed");
+  }
+}

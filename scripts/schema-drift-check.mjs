@@ -115,6 +115,8 @@ const EXPECTATIONS = [
   ["0035", "table", "commerce_entitlement_quarantine", null, "ambiguous historical fulfillment review"],
   ["0035", "rpc", "release_blocker_integrity_version", null, "release blocker integrity marker"],
   ["0036", "rpc", "release_blocker_integrity_version", null, "release blocker follow-up integrity marker"],
+  ["0037", "table", "access_comparison_divergences", null, "durable compare-phase divergence telemetry"],
+  ["0037", "rpc", "record_access_comparison_divergence", null, "compare-phase divergence recording"],
   ["0038", "column", "commerce_checkout_sessions", "payment_intent_id", "physical quote bound to its delivery checkout"],
   ["0038", "rpc", "physical_checkout_integrity_version", null, "physical checkout integrity marker"],
 ];
