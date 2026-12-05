@@ -11,12 +11,12 @@ import { spawnSync } from "node:child_process";
 
 const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
 const files = (await readdir(migrationsDir))
-  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0036_release_blocker_followups.sql")
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0038_physical_checkout.sql")
   .filter((name) => name !== "0009_channel_art_bucket.sql")
   .sort();
 
-if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql") || !files.includes("0034_store_scope_cleanup.sql") || !files.includes("0035_release_blockers.sql") || !files.includes("0036_release_blocker_followups.sql")) {
-  throw new Error("access migrations through 0036 are missing");
+if (!files.includes("0031_access_domains.sql") || !files.includes("0032_access_settlement.sql") || !files.includes("0033_recurring_access.sql") || !files.includes("0034_store_scope_cleanup.sql") || !files.includes("0035_release_blockers.sql") || !files.includes("0036_release_blocker_followups.sql") || !files.includes("0038_physical_checkout.sql")) {
+  throw new Error("access migrations through 0038 are missing");
 }
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL || process.env.ACCESS_DATABASE_URL;
@@ -322,7 +322,8 @@ BEGIN
       'disable_recurring_agreement', 'confirm_recurring_revocation',
       'claim_pending_recurring_revocations', 'request_channel_plan_transition',
       'get_channel_viewer_access', 'retire_recurring_plan_revision',
-      'recurring_access_integrity_version', 'release_blocker_integrity_version'
+      'recurring_access_integrity_version', 'release_blocker_integrity_version',
+      'physical_units_held', 'physical_checkout_integrity_version'
     ])
     AND (acl.grantee = 0 OR pg_get_userbyid(acl.grantee) in ('anon', 'authenticated'))
     AND acl.privilege_type = 'EXECUTE';
@@ -681,7 +682,7 @@ $access_invariants$;
 
 let sql;
 if (disposable) {
-  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql", "0035_release_blockers.sql", "0036_release_blocker_followups.sql"].includes(name));
+  const before = files.filter((name) => !["0031_access_domains.sql", "0032_access_settlement.sql", "0033_recurring_access.sql", "0034_store_scope_cleanup.sql", "0035_release_blockers.sql", "0036_release_blocker_followups.sql", "0038_physical_checkout.sql"].includes(name));
   const migrations = await Promise.all(before.map((name) => readFile(new URL(name, migrationsDir), "utf8")));
   const accessMigration = await readFile(new URL("0031_access_domains.sql", migrationsDir), "utf8");
   const settlementMigration = await readFile(new URL("0032_access_settlement.sql", migrationsDir), "utf8");
@@ -689,6 +690,7 @@ if (disposable) {
   const storeMigration = await readFile(new URL("0034_store_scope_cleanup.sql", migrationsDir), "utf8");
   const blockerMigration = await readFile(new URL("0035_release_blockers.sql", migrationsDir), "utf8");
   const followupMigration = await readFile(new URL("0036_release_blocker_followups.sql", migrationsDir), "utf8");
+  const physicalMigration = await readFile(new URL("0038_physical_checkout.sql", migrationsDir), "utf8");
   sql = String.raw`
 BEGIN;
 DO $roles$ BEGIN
@@ -755,6 +757,8 @@ ${blockerMigration}
 ${blockerMigration}
 ${followupMigration}
 ${followupMigration}
+${physicalMigration}
+${physicalMigration}
 -- The fixture predates immutable commerce entitlements. Resolve it exactly as
 -- an operator would after checking the known purchase-time setup.
 INSERT INTO commerce_entitlements(order_id,product_id,buyer_address,fulfillment_kind)
@@ -1511,6 +1515,115 @@ BEGIN
   END IF;
 END
 $recurring_assertions$;
+INSERT INTO products(id,creator_id,name,price,product_type,fulfillment_kind,inventory,subs_only,allow_repeat_purchase,status) VALUES
+  ('physical-hold','0x00000000000000000000000000000000000000a1','Hold tee',10,'physical','physical',1,false,true,'active'),
+  ('physical-digital-guide','0x00000000000000000000000000000000000000a1','Guide',4,'digital','digital',null,false,false,'archived');
+INSERT INTO product_private_resources(product_id,resource_kind,resource_reference) VALUES
+  ('physical-digital-guide','external','https://downloads.example/physical-guide.pdf');
+UPDATE products SET status='active' WHERE id='physical-digital-guide';
+
+DO $physical_checkout_assertions$
+DECLARE
+  v_revision bigint;
+  v_s1 uuid; v_s2 uuid; v_s3 uuid; v_s4 uuid;
+  v_quote jsonb; v_again jsonb; v_result jsonb;
+  v_intent uuid; v_intent2 uuid;
+  v_order uuid;
+BEGIN
+  IF physical_checkout_integrity_version() <> 38 THEN RAISE EXCEPTION 'physical checkout integrity version mismatch'; END IF;
+  SELECT offer_revision INTO v_revision FROM products WHERE id='physical-hold';
+  INSERT INTO commerce_checkout_sessions(product_id,buyer_address,offer_revision)
+    VALUES ('physical-hold','0x00000000000000000000000000000000000000b1',v_revision) RETURNING id INTO v_s1;
+  INSERT INTO commerce_checkout_sessions(product_id,buyer_address,offer_revision)
+    VALUES ('physical-hold','0x00000000000000000000000000000000000000b2',v_revision) RETURNING id INTO v_s2;
+  INSERT INTO commerce_checkout_sessions(product_id,buyer_address,offer_revision)
+    VALUES ('physical-hold','0x00000000000000000000000000000000000000b3',v_revision) RETURNING id INTO v_s3;
+  INSERT INTO commerce_checkout_sessions(product_id,buyer_address,offer_revision)
+    VALUES ('physical-hold','0x00000000000000000000000000000000000000b4',v_revision) RETURNING id INTO v_s4;
+  INSERT INTO order_delivery_envelopes(checkout_session_id,key_version,envelope)
+    SELECT id,'v1','{"ciphertext":"x","iv":"y","authTag":"z","keyVersion":"v1"}'::jsonb
+    FROM commerce_checkout_sessions WHERE id IN (v_s1,v_s2,v_s3);
+
+  v_result := reserve_access_payment_intent('0x00000000000000000000000000000000000000b1','store_product','physical-hold',
+    null,null,'b1000000-0000-4000-8000-000000000001',null,null,null);
+  IF v_result->>'outcome' <> 'checkout_required' THEN RAISE EXCEPTION 'physical quote without checkout: %',v_result; END IF;
+  v_result := reserve_access_payment_intent('0x00000000000000000000000000000000000000b1','store_product','physical-hold',
+    null,null,'b1000000-0000-4000-8000-000000000002',null,null,null,v_s2);
+  IF v_result->>'outcome' <> 'checkout_expired' THEN RAISE EXCEPTION 'physical quote used another buyer session: %',v_result; END IF;
+  v_result := reserve_access_payment_intent('0x00000000000000000000000000000000000000b4','store_product','physical-hold',
+    null,null,'b4000000-0000-4000-8000-000000000001',null,null,null,v_s4);
+  IF v_result->>'outcome' <> 'checkout_expired' THEN RAISE EXCEPTION 'physical quote without delivery envelope: %',v_result; END IF;
+  v_result := reserve_access_payment_intent('0x00000000000000000000000000000000000000b1','store_product','physical-digital-guide',
+    null,null,'b1000000-0000-4000-8000-000000000003',null,null,null,v_s1);
+  IF v_result->>'outcome' <> 'bad_checkout' THEN RAISE EXCEPTION 'digital quote accepted a delivery session: %',v_result; END IF;
+
+  v_quote := reserve_access_payment_intent('0x00000000000000000000000000000000000000b1','store_product','physical-hold',
+    null,null,'b1000000-0000-4000-8000-000000000004',null,null,null,v_s1);
+  v_intent := (v_quote->>'payment_intent_id')::uuid;
+  IF v_quote->>'outcome' <> 'reserved' OR v_quote->>'fulfillment_kind' <> 'physical'
+    OR NOT EXISTS (SELECT 1 FROM payment_intents pi JOIN commerce_checkout_sessions c ON c.id=pi.checkout_session_id
+      WHERE pi.id=v_intent AND c.id=v_s1 AND c.payment_intent_id=v_intent AND pi.expires_at <= c.expires_at) THEN
+    RAISE EXCEPTION 'physical quote was not bound to its checkout session: %',v_quote;
+  END IF;
+  v_again := reserve_access_payment_intent('0x00000000000000000000000000000000000000b1','store_product','physical-hold',
+    null,null,'b1000000-0000-4000-8000-000000000004',null,null,null,v_s1);
+  IF v_again->>'payment_intent_id' <> v_quote->>'payment_intent_id' OR v_again->>'fulfillment_kind' <> 'physical' THEN
+    RAISE EXCEPTION 'physical quote retry was not idempotent: %',v_again;
+  END IF;
+  v_again := reserve_access_payment_intent('0x00000000000000000000000000000000000000b1','store_product','physical-hold',
+    null,null,'b1000000-0000-4000-8000-000000000004',null,null,null,v_s2);
+  IF v_again->>'outcome' <> 'operation_conflict' THEN RAISE EXCEPTION 'physical quote retry swapped sessions: %',v_again; END IF;
+
+  v_result := reserve_access_payment_intent('0x00000000000000000000000000000000000000b2','store_product','physical-hold',
+    null,null,'b2000000-0000-4000-8000-000000000001',null,null,null,v_s2);
+  IF v_result->>'outcome' <> 'sold_out' THEN RAISE EXCEPTION 'last unit was quoted twice: %',v_result; END IF;
+
+  v_result := confirm_access_payment(v_intent,'0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1',now());
+  IF v_result->>'outcome' <> 'payment_confirmed' THEN RAISE EXCEPTION 'physical payment confirmation failed: %',v_result; END IF;
+  -- The daily reconcile run can settle after the 30-minute session expired.
+  UPDATE commerce_checkout_sessions SET expires_at = now() - interval '1 second' WHERE id=v_s1;
+  v_result := settle_commerce_intent(v_intent,'0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1',now());
+  v_order := (v_result->>'order_id')::uuid;
+  IF v_result->>'outcome' <> 'settled'
+    OR NOT EXISTS (SELECT 1 FROM order_delivery_envelopes WHERE order_id=v_order AND checkout_session_id=v_s1)
+    OR (SELECT fulfillment_status FROM orders WHERE id=v_order) <> 'pending'
+    OR (SELECT inventory FROM products WHERE id='physical-hold') <> 0
+    OR (SELECT offer_revision FROM products WHERE id='physical-hold') <> v_revision
+    OR physical_units_held('physical-hold') <> 0 THEN
+    RAISE EXCEPTION 'bound physical payment did not settle into an order with its delivery: %',v_result;
+  END IF;
+
+  -- Restocking keeps open sessions valid and frees exactly one more hold.
+  UPDATE products SET inventory=1 WHERE id='physical-hold';
+  IF (SELECT offer_revision FROM products WHERE id='physical-hold') <> v_revision THEN
+    RAISE EXCEPTION 'inventory change still bumps the offer revision';
+  END IF;
+  v_result := reserve_access_payment_intent('0x00000000000000000000000000000000000000b2','store_product','physical-hold',
+    null,null,'b2000000-0000-4000-8000-000000000002',null,null,null,v_s2);
+  v_intent2 := (v_result->>'payment_intent_id')::uuid;
+  IF v_result->>'outcome' <> 'reserved' THEN RAISE EXCEPTION 'restocked unit was not quotable: %',v_result; END IF;
+  v_result := reserve_access_payment_intent('0x00000000000000000000000000000000000000b3','store_product','physical-hold',
+    null,null,'b3000000-0000-4000-8000-000000000001',null,null,null,v_s3);
+  IF v_result->>'outcome' <> 'sold_out' THEN RAISE EXCEPTION 'held restocked unit was quoted twice: %',v_result; END IF;
+
+  -- Cleanup keeps a paid, unsettled delivery and deletes an abandoned one.
+  v_result := confirm_access_payment(v_intent2,'0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2',now());
+  UPDATE commerce_checkout_sessions SET expires_at = now() - interval '1 second' WHERE id IN (v_s2,v_s3);
+  PERFORM cleanup_unified_commerce_data();
+  IF NOT EXISTS (SELECT 1 FROM order_delivery_envelopes WHERE checkout_session_id=v_s2)
+    OR EXISTS (SELECT 1 FROM order_delivery_envelopes WHERE checkout_session_id=v_s3)
+    OR NOT EXISTS (SELECT 1 FROM order_delivery_envelopes WHERE order_id=v_order) THEN
+    RAISE EXCEPTION 'delivery cleanup removed the wrong envelopes';
+  END IF;
+
+  -- A session bound to one intent cannot settle another payment.
+  UPDATE payment_intents SET checkout_session_id=v_s1 WHERE id=v_intent2;
+  v_result := settle_commerce_intent(v_intent2,'0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2',now());
+  IF v_result->>'outcome' NOT IN ('checkout_expired','duplicate_purchase') THEN
+    RAISE EXCEPTION 'foreign bound session settled a payment: %',v_result;
+  END IF;
+END
+$physical_checkout_assertions$;
 ROLLBACK;
 DO $rollback_assertion$ BEGIN
   IF to_regclass('public.channel_follows') IS NOT NULL THEN

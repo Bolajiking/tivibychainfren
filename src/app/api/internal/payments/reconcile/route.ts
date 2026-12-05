@@ -39,7 +39,11 @@ export async function GET(req: Request) {
     if (result.ok) granted += 1;
     else pending += 1;
   }
-  return NextResponse.json({ ok: true, claimed: rows.length, granted, pending, invalid });
+  // Delivery PII retention: expired unpaid checkouts and envelopes 90 days
+  // after fulfilment or cancellation. Runs on the existing daily schedule.
+  const cleanup = await db.rpc("cleanup_unified_commerce_data");
+  return NextResponse.json({ ok: true, claimed: rows.length, granted, pending, invalid,
+    deliveryCleanup: cleanup.error ? "failed" : "ok" });
 }
 
 function cronAuthorized(req: Request) {

@@ -9,6 +9,7 @@ import { buyerSafeCheckoutReceipt, canCreateCheckout, checkoutBinding } from "@/
 import { encryptOrderDelivery, orderDeliveryKeyringFromServerEnvironment } from "@/lib/order-delivery";
 import { parseOrderDelivery } from "@/lib/order-delivery-schema";
 import { createMockCheckoutSession } from "@/lib/commerce-mock";
+import { physicalCheckoutEnabled } from "@/lib/physical-checkout";
 
 export async function POST(req: Request) {
   let body: Record<string, unknown>;
@@ -30,6 +31,8 @@ export async function POST(req: Request) {
     return NextResponse.json(buyerSafeCheckoutReceipt({ id: session.id, ...binding }));
   }
 
+  // Never collect delivery PII for a checkout that production cannot quote.
+  if (!physicalCheckoutEnabled(buyerAddress)) return bad("physical_payments_unavailable");
   const keyring = orderDeliveryKeyringFromServerEnvironment();
   if (!keyring) return NextResponse.json({ ok: false, error: "server_unconfigured" }, { status: 503 });
   const db = supabaseAdmin();

@@ -160,10 +160,10 @@ test("non-repeatable buy and subscription quotes reserve one active server inten
   assert.match(quote, /reserve_access_payment_intent/);
 });
 
-test("production physical quotes are unconditionally unavailable and preflight rejects an escape hatch", async () => {
+test("production physical quotes stay closed behind the physical checkout switch and preflight rejects an escape hatch", async () => {
   const quote = await readFile(new URL("../src/app/api/payments/quote/route.ts", import.meta.url), "utf8");
   assert.doesNotMatch(quote, /ENABLE_MAINNET_PHYSICAL_COMMERCE/);
-  assert.match(quote, /if\s*\(product\.data\?\.fulfillment_kind\s*===\s*"physical"\)\s*return bad\("physical_payments_unavailable"\)/);
+  assert.match(quote, /fulfillment_kind\s*===\s*"physical"\)\s*\{\s*if\s*\(!physicalCheckoutEnabled\(payer\)\)\s*return bad\("physical_payments_unavailable"\)/);
   const preflight = await readFile(new URL("../scripts/payment-mainnet-preflight.mjs", import.meta.url), "utf8");
   assert.match(preflight, /physical_payments_unavailable/);
   assert.match(preflight, /ENABLE_MAINNET_PHYSICAL_COMMERCE/,
