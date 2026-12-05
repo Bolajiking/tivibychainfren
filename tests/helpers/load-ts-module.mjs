@@ -6,21 +6,28 @@ import ts from "typescript";
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const cache = new Map();
 
-export async function loadTsModule(path) {
+/**
+ * Compile a TypeScript source module for node:test. `stubs` maps an import
+ * specifier (for example "@/lib/payments/verify" or "next/server") to plain
+ * JavaScript source that replaces that module everywhere in the graph, so a
+ * route can be exercised with its network, database and auth seams faked.
+ */
+export async function loadTsModule(path, { stubs } = {}) {
   const filename = typeof path === "string" ? path : fileURLToPath(path);
-  return import(await compileToDataUrl(resolve(filename)));
+  const context = stubs ? { cache: new Map(), stubs } : { cache, stubs: null };
+  return import(await compileToDataUrl(resolve(filename), context));
 }
 
-async function compileToDataUrl(filename) {
-  const cached = cache.get(filename);
+async function compileToDataUrl(filename, context) {
+  const cached = context.cache.get(filename);
   if (cached) return cached;
 
-  const pending = compile(filename);
-  cache.set(filename, pending);
+  const pending = compile(filename, context);
+  context.cache.set(filename, pending);
   return pending;
 }
 
-async function compile(filename) {
+async function compile(filename, context) {
   const source = await readFile(filename, "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {
@@ -35,9 +42,15 @@ async function compile(filename) {
   let rewritten = outputText;
   for (const match of imports.reverse()) {
     const specifier = match[2] ?? match[5];
-    const resolved = await resolveLocalSpecifier(specifier, filename);
-    if (!resolved) continue;
-    const dependencyUrl = await compileToDataUrl(resolved);
+    const stub = context.stubs?.[specifier];
+    let dependencyUrl;
+    if (typeof stub === "string") {
+      dependencyUrl = `data:text/javascript;base64,${Buffer.from(stub).toString("base64")}`;
+    } else {
+      const resolved = await resolveLocalSpecifier(specifier, filename);
+      if (!resolved) continue;
+      dependencyUrl = await compileToDataUrl(resolved, context);
+    }
     const start = match.index + (match[1]?.length ?? match[4].length);
     const end = start + specifier.length;
     rewritten = `${rewritten.slice(0, start)}${dependencyUrl}${rewritten.slice(end)}`;

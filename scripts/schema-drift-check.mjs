@@ -117,6 +117,8 @@ const EXPECTATIONS = [
   ["0036", "rpc", "release_blocker_integrity_version", null, "release blocker follow-up integrity marker"],
   ["0037", "table", "access_comparison_divergences", null, "durable compare-phase divergence telemetry"],
   ["0037", "rpc", "record_access_comparison_divergence", null, "compare-phase divergence recording"],
+  ["0038", "column", "commerce_checkout_sessions", "payment_intent_id", "physical quote bound to its delivery checkout"],
+  ["0038", "rpc", "physical_checkout_integrity_version", null, "physical checkout integrity marker"],
 ];
 
 const INTEGRITY_VERSIONS = [
@@ -124,6 +126,7 @@ const INTEGRITY_VERSIONS = [
   ["0033", "recurring_access_integrity_version", 33],
   ["0034", "store_scope_integrity_version", 34],
   ["0036", "release_blocker_integrity_version", 36],
+  ["0038", "physical_checkout_integrity_version", 38],
 ];
 
 const LEGACY_PAYMENT_RESERVATIONS = [

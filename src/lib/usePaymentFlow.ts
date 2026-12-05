@@ -368,6 +368,8 @@ function paymentErrorMessage(code: string): string {
       return "You already purchased this item.";
     case "oversold":
       return "This item just sold out.";
+    case "sold_out":
+      return "The last one is being held for another buyer. Try again in a few minutes.";
     case "checkout_expired":
       return "Your checkout expired. Start again to reserve a new checkout.";
     case "delivery_required":
