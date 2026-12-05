@@ -247,12 +247,19 @@ test("unified access integration: channel, content, Store, renewal, cancellation
     status: "ready",
   }));
   await insert("videos", videos);
-  await insert("content_access_policies", [
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.publicVod, policy: "public", amount_usdc_units: null },
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.memberVod, policy: "members_only", amount_usdc_units: null },
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.ticketVod, policy: "one_time_only", amount_usdc_units: 500_000 },
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.comboVod, policy: "members_or_one_time", amount_usdc_units: 700_000 },
-  ]);
+  // Inserting a video creates its revision-1 policy (0031 trigger), so publish
+  // each offer the same way the app does instead of inserting a duplicate row.
+  for (const [resourceId, policy, amount] of [
+    [ids.publicVod, "public", null],
+    [ids.memberVod, "members_only", null],
+    [ids.ticketVod, "one_time_only", 500_000],
+    [ids.comboVod, "members_or_one_time", 700_000],
+  ]) {
+    await rpc("publish_content_access_policy", {
+      p_creator_id: ids.paidCreator, p_resource_kind: "vod", p_resource_id: resourceId,
+      p_policy: policy, p_amount_usdc_units: amount, p_includes_replay: null,
+    });
+  }
 
   await settleAccess({ payer: ids.permanent, kind: "channel_plan", subjectId: ids.planPermanent, tx: txHash("1"), settlement: "settle_channel_access_intent" });
   await settleAccess({ payer: ids.fixed, kind: "channel_plan", subjectId: ids.planFixed, tx: txHash("2"), settlement: "settle_channel_access_intent" });
