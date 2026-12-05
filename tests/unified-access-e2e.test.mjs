@@ -242,6 +242,8 @@ test("unified access integration: channel, content, Store, renewal, cancellation
     title: playback_id,
     view_mode: "free",
     amount: 0,
+    // NOT NULL since 0022; legacy free rows were backfilled with this default.
+    one_time_price_usdc_units: 7_000_000,
     status: "ready",
   }));
   await insert("videos", videos);
