@@ -242,15 +242,24 @@ test("unified access integration: channel, content, Store, renewal, cancellation
     title: playback_id,
     view_mode: "free",
     amount: 0,
+    // NOT NULL since 0022; legacy free rows were backfilled with this default.
+    one_time_price_usdc_units: 7_000_000,
     status: "ready",
   }));
   await insert("videos", videos);
-  await insert("content_access_policies", [
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.publicVod, policy: "public", amount_usdc_units: null },
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.memberVod, policy: "members_only", amount_usdc_units: null },
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.ticketVod, policy: "one_time_only", amount_usdc_units: 500_000 },
-    { creator_id: ids.paidCreator, resource_kind: "vod", resource_id: ids.comboVod, policy: "members_or_one_time", amount_usdc_units: 700_000 },
-  ]);
+  // Inserting a video creates its revision-1 policy (0031 trigger), so publish
+  // each offer the same way the app does instead of inserting a duplicate row.
+  for (const [resourceId, policy, amount] of [
+    [ids.publicVod, "public", null],
+    [ids.memberVod, "members_only", null],
+    [ids.ticketVod, "one_time_only", 500_000],
+    [ids.comboVod, "members_or_one_time", 700_000],
+  ]) {
+    await rpc("publish_content_access_policy", {
+      p_creator_id: ids.paidCreator, p_resource_kind: "vod", p_resource_id: resourceId,
+      p_policy: policy, p_amount_usdc_units: amount, p_includes_replay: null,
+    });
+  }
 
   await settleAccess({ payer: ids.permanent, kind: "channel_plan", subjectId: ids.planPermanent, tx: txHash("1"), settlement: "settle_channel_access_intent" });
   await settleAccess({ payer: ids.fixed, kind: "channel_plan", subjectId: ids.planFixed, tx: txHash("2"), settlement: "settle_channel_access_intent" });
@@ -281,13 +290,27 @@ test("unified access integration: channel, content, Store, renewal, cancellation
   fail("read purchased products", purchasedProducts.error);
   assert.deepEqual(new Set(purchasedProducts.data.map((product) => product.fulfillment_kind)), new Set(["digital", "physical"]));
 
-  const policies = new Map((await db.from("content_access_policies").select("*").eq("creator_id", ids.paidCreator)).data.map((policy) => [policy.resource_id, policy]));
+  const policiesResult = await db.from("content_access_policies").select("*").eq("creator_id", ids.paidCreator).eq("is_current", true);
+  fail("read current policies", policiesResult.error);
+  // The resolver takes the camelCase shapes that src/lib/access-repository.ts maps rows into.
+  const policies = new Map(policiesResult.data.map((row) => [row.resource_id, {
+    creatorId: row.creator_id, resourceKind: row.resource_kind, resourceId: row.resource_id,
+    policy: row.policy, resolutionState: row.resolution_state,
+  }]));
+  const channelGrants = grantsResult.data.map((row) => ({
+    creatorId: row.creator_id, memberAddress: row.member_address, grantKind: row.grant_kind, status: row.status,
+    startsAt: row.starts_at, expiresAt: row.expires_at, cancelledAt: row.cancelled_at,
+  }));
+  const contentEntitlements = entitlementsResult.data.map((row) => ({
+    creatorId: row.creator_id, buyerAddress: row.buyer_address, resourceKind: row.resource_kind,
+    resourceId: row.resource_id, livestreamEventId: row.livestream_event_id ?? null,
+  }));
   const decision = (viewerWallet, resourceId) => resolvePlaybackAccess({
     viewerWallet,
     resource: { creatorId: ids.paidCreator, resourceKind: "vod", resourceId },
-    policy: policies.get(resourceId),
-    channelGrants: grantsResult.data,
-    contentEntitlements: entitlementsResult.data,
+    policy: policies.get(resourceId) ?? null,
+    channelGrants,
+    contentEntitlements,
     dataAvailable: true,
     now: Date.now(),
   });
