@@ -2,7 +2,7 @@
 /**
  * Unified-access migration verifier.
  *
- * Disposable mode applies every application migration through 0036 twice in a
+ * Disposable mode applies every application migration through 0037 twice in a
  * rollback-only transaction and verifies representative legacy backfills.
  * Live mode is read-only and checks invariants against an already migrated DB.
  */
@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 
 const migrationsDir = new URL("../supabase/migrations/", import.meta.url);
 const files = (await readdir(migrationsDir))
-  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0036_release_blocker_followups.sql")
+  .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name <= "0037_access_comparison_divergences.sql")
   .filter((name) => name !== "0009_channel_art_bucket.sql")
   .sort();
 

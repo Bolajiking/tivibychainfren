@@ -20,3 +20,12 @@ jobs:
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+
+  # Release gate from CLAUDE.md: runs against the isolated access-integration
+  # database on every push to main. Missing secrets fail the job on purpose.
+  # Pull requests (including forks) cannot read those secrets, so it is not run there.
+  access-integration:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/access-integration.yml
+    secrets: inherit

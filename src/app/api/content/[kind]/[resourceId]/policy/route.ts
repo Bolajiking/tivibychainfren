@@ -8,7 +8,11 @@ import { asRecord } from "@/lib/input-normalizers";
 import { ensureJwtPlaybackPolicy } from "@/lib/livepeer/policy-sync";
 import type { ContentAccessPolicy, ResourceKind, Stream, Video } from "@/lib/types";
 import { requirePrivyUser } from "@/lib/auth/server";
-import { readAccessFeaturePhase, readPlaybackAccessSnapshot } from "@/lib/access-repository";
+import {
+  readAccessFeaturePhase,
+  readPlaybackAccessSnapshot,
+  recordAccessComparisonDivergence,
+} from "@/lib/access-repository";
 import { choosePlaybackDecision, resolvePlaybackAccess } from "@/lib/access-resolver";
 
 type Context = { params: Promise<{ kind: string; resourceId: string }> };
@@ -176,6 +180,18 @@ async function viewerAccessSummary(
     subscriptions,
   });
   const allowed = choosePlaybackDecision({ phase: featureState.phase, legacyAllowed, newDecision });
+  if (featureState.phase === "compare" && legacyAllowed !== newDecision.allowed) {
+    await recordAccessComparisonDivergence({
+      route: "content_policy",
+      creatorId: resource.creator_id,
+      resourceKind: kind,
+      resourceId,
+      legacyAllowed,
+      newAllowed: newDecision.allowed,
+      newReason: newDecision.reason,
+      viewerAuthenticated: viewer !== null,
+    }, db);
+  }
   const currentGrant = snapshot.channelGrants.find((grant) => grant.status === "active" || grant.status === "grace");
   if (!allowed && wallet) {
     const pending = await db.from("payment_intents").select("id")
